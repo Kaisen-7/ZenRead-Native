@@ -9,8 +9,8 @@ on:
 permissions:
   contents: read
             
-  env:
-    GRADLE_OPTS: "-Xmx3g -Dfile.encoding=UTF-8"
+env:
+  GRADLE_OPTS: "-Xmx3g -Dfile.encoding=UTF-8"
 
 jobs:
   build:
