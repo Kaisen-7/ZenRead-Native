@@ -270,7 +270,9 @@ private fun openPageStream(context: Context, page: PageRef): InputStream? =
     when (page) {
         is PageRef.Sample -> null
         is PageRef.Remote ->
-            runCatching { fetchRemoteImageFile(context, page.url).inputStream() }.getOrNull()
+            runCatching {
+                fetchRemoteImageFile(context, page.url, page.headers).inputStream()
+            }.getOrNull()
         is PageRef.DownloadedFile ->
             runCatching { java.io.File(page.path).inputStream() }.getOrNull()
         is PageRef.ImageFile ->

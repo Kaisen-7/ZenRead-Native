@@ -14,8 +14,12 @@ sealed interface PageRef {
     data object Sample : PageRef
     data class ImageFile(val uri: String) : PageRef
     data class ZipEntry(val archiveUri: String, val entryName: String) : PageRef
-    /** Halaman gambar dari jaringan (sumber online). */
-    data class Remote(val url: String) : PageRef
+    /** Halaman gambar dari jaringan (sumber online/ekstensi). */
+    data class Remote(
+        val url: String,
+        /** Header tambahan (mis. Referer/User-Agent sumber ekstensi). */
+        val headers: Map<String, String> = emptyMap(),
+    ) : PageRef
     /** Halaman hasil unduhan di penyimpanan internal aplikasi. */
     data class DownloadedFile(val path: String) : PageRef
 }
@@ -52,6 +56,8 @@ data class Comic(
     val status: String? = null,
     /** Jumlah chapter terbaca menurut backup Mihon (judul impor). */
     val importedReadCount: Int = 0,
+    /** Header untuk mengambil sampul jaringan (judul ekstensi). */
+    val coverHeaders: Map<String, String> = emptyMap(),
 ) {
     val initials: String
         get() = title.split(" ")

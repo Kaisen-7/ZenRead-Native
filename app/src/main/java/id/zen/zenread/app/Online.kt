@@ -4,14 +4,13 @@ import java.net.URLEncoder
 import org.json.JSONObject
 
 /**
- * Sistem sumber online ZenRead v1.0.
+ * Sistem sumber online ZenRead.
  *
- * Sumber adalah modul internal aplikasi yang mengimplementasikan
- * antarmuka [Source]; sumber baru ditambah di kode lalu didaftarkan di
- * [SourceRegistry]. Ini BUKAN sistem ekstensi APK terpisah ala Mihon —
- * tidak ada plugin pihak ketiga yang dimuat saat runtime.
- *
- * Sumber bawaan pertama: MangaDex lewat API publik resminya.
+ * Sumber bawaan (MangaDex) adalah modul internal; sejak v1.1 sumber juga
+ * bisa berasal dari ekstensi Tachiyomi/Mihon yang terpasang di perangkat,
+ * dibungkus adaptor di Extensions.kt dan didaftarkan ke [SourceRegistry]
+ * saat runtime. Ekstensi adalah kode pihak ketiga yang berjalan di dalam
+ * ZenRead — pasang hanya dari sumber tepercaya.
  */
 interface Source {
     val id: String
@@ -19,22 +18,69 @@ interface Source {
     val language: String
     val description: String
 
+    /** true bila sumber ini berasal dari ekstensi terpasang. */
+    val isExtension: Boolean get() = false
+
+    val supportsLatest: Boolean get() = false
+
     /** Judul populer. Kerja jaringan — panggil dari background thread. */
     fun popular(limit: Int = 24): List<Comic>
 
+    /** Judul terbaru; bawaan sama dengan populer. */
+    fun latest(limit: Int = 24): List<Comic> = popular(limit)
+
     /** Cari judul. Kerja jaringan — panggil dari background thread. */
     fun search(query: String, limit: Int = 24): List<Comic>
+
+    /** Filter pencarian dasar (ekstensi); kosong untuk sumber bawaan. */
+    fun filters(): List<UiFilter> = emptyList()
+
+    /** Cari dengan filter; bawaan mengabaikan filter. */
+    fun searchFiltered(
+        query: String,
+        filters: List<UiFilter>,
+        limit: Int = 24,
+    ): List<Comic> = search(query, limit)
 
     /** Detail + daftar chapter terbaru untuk satu judul. */
     fun detail(comic: Comic): Comic
 
     /** URL halaman satu chapter, urut. */
     fun pages(chapter: Chapter): List<String>
+
+    /** Halaman sebagai PageRef (boleh membawa header, mis. Referer). */
+    fun pageRefs(chapter: Chapter): List<PageRef> =
+        pages(chapter).map { PageRef.Remote(it) }
+}
+
+/** Filter pencarian sederhana untuk UI Jelajah. */
+data class UiFilter(
+    val name: String,
+    val kind: Kind,
+    val values: List<String> = emptyList(),
+    var text: String = "",
+    var checked: Boolean = false,
+    var selectedIndex: Int = 0,
+    /** Tri-state: 0 abaikan, 1 sertakan, 2 kecualikan. */
+    var triState: Int = 0,
+) {
+    enum class Kind { TEXT, CHECKBOX, SELECT, TRI_STATE, HEADER }
 }
 
 object SourceRegistry {
-    val all: List<Source> = listOf(MangaDexSource)
+    private val builtin: List<Source> = listOf(MangaDexSource)
+
+    @Volatile
+    private var extensionSources: List<Source> = emptyList()
+
+    val all: List<Source> get() = builtin + extensionSources
+
     fun byId(id: String?): Source? = all.firstOrNull { it.id == id }
+
+    /** Ganti daftar sumber ekstensi hasil pemuatan terbaru. */
+    fun registerExtensionSources(sources: List<Source>) {
+        extensionSources = sources
+    }
 }
 
 object MangaDexSource : Source {

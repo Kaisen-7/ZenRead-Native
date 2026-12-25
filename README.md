@@ -5,19 +5,88 @@ Jetpack Compose (Material 3). Ini proyek terpisah dari fork Mihon
 (`Kaisen-7/ZenRead`); paket aplikasinya `id.zen.zenread.native` supaya bisa
 terpasang berdampingan dengan APK fork (`id.zen.zenread`) maupun Mihon asli.
 
-- minSdk 26, targetSdk/compileSdk 35, versi **1.0.0** (versionCode 10)
+- minSdk 26, targetSdk/compileSdk 35, versi **1.1.0** (versionCode 11)
 - Single activity, navigasi state sendiri (tanpa library navigation)
-- Dependensi minimal: AndroidX Core, Activity Compose, Compose BOM +
-  Material 3, kotlinx-coroutines. Jaringan memakai `HttpURLConnection` +
-  `org.json` bawaan Android — tanpa Coil, Retrofit, Room, atau Hilt.
+- Dependensi: AndroidX Core, Activity Compose, Compose BOM + Material 3,
+  kotlinx-coroutines. Sejak v1.1 ditambah pustaka yang diharapkan ekstensi
+  Mihon/Tachiyomi dari aplikasi induk: OkHttp, Jsoup, RxJava 1, Injekt,
+  kotlinx-serialization-json, AndroidX Preference (lihat `NOTICE.md`).
 - Persistensi: SharedPreferences (favorit, terbaca, riwayat, posisi halaman,
   mode reader, kategori, metadata judul online/impor, tautan AniList,
   pengaturan). Unduhan chapter disimpan di penyimpanan internal aplikasi.
-- Izin: `INTERNET` (sumber online, AniList) dan `POST_NOTIFICATIONS`
-  (diminta hanya saat fitur notifikasi diaktifkan). File lokal dibaca lewat
+- Izin: `INTERNET` (sumber online, AniList, repo ekstensi),
+  `POST_NOTIFICATIONS` (diminta hanya saat fitur notifikasi diaktifkan),
+  `QUERY_ALL_PACKAGES` (melihat ekstensi Tachiyomi/Mihon yang terpasang),
+  dan `REQUEST_INSTALL_PACKAGES` (memasang APK ekstensi lewat installer
+  sistem, selalu dengan konfirmasi pengguna). File lokal dibaca lewat
   Storage Access Framework per folder/file pilihan pengguna, tanpa izin
   penyimpanan luas.
-- Lisensi: MIT (lihat `LICENSE`).
+- Lisensi: MIT (lihat `LICENSE`); lapisan kompatibilitas ekstensi
+  diadaptasi dari Mihon berlisensi Apache 2.0 (lihat `NOTICE.md`).
+
+## Fitur v1.1.0 — ekstensi Mihon/Tachiyomi + repo Keiyoushi
+
+### Ekstensi terpasang
+
+- ZenRead mendeteksi APK ekstensi Tachiyomi/Mihon yang sudah terpasang di
+  perangkat (uses-feature `tachiyomi.extension`), memuat kelas sumbernya,
+  dan menampilkannya di Jelajah > **Ekstensi** > tab **Terpasang**:
+  nama, versi, versi lib, tanda NSFW, saklar aktif/nonaktif per sumber,
+  dan tombol jelajahi. Ekstensi yang sama dengan yang dipakai Mihon bisa
+  langsung dipakai tanpa pasang ulang.
+- Sumber ekstensi masuk pemilih sumber di Jelajah berdampingan dengan
+  MangaDex: **Cari** (dengan filter dasar teks/checkbox/select/tri-state
+  bila ekstensi menyediakannya), **Populer**, dan **Terbaru** bila
+  didukung. Judulnya bisa difavoritkan, dibaca dengan reader yang sama,
+  diunduh offline, dan masuk riwayat/kategori/backup seperti judul
+  online lain.
+- Versi lib yang didukung: **1.4–1.7**. Ekstensi rusak atau versi lib
+  di luar rentang ditampilkan dengan pesan kesalahan per ekstensi,
+  tidak menjatuhkan aplikasi.
+- API ekstensi (`eu.kanade.tachiyomi.source.*`, network, util)
+  diadaptasi dari Mihon (Apache 2.0, lihat `NOTICE.md`), termasuk
+  NetworkHelper + cookie jar bersama, GET/POST, `asJsoup`, `parseAs`,
+  rate-limit interceptor, dan Injekt. Preferensi ekstensi
+  (ConfigurableSource) tersimpan per sumber; layar pengaturannya belum
+  ditampilkan, jadi ekstensi berjalan dengan nilai bawaannya.
+
+### Repo ekstensi (Keiyoushi)
+
+- Tab **Tersedia** mengambil index repo (`index.pb`, gzip protobuf yang
+  di-parse sendiri) dan menampilkan ekstensi yang bisa dipasang: cari,
+  saring bahasa (Indonesia/all/Inggris), tanda NSFW, ikon, versi, status
+  terpasang/pembaruan tersedia. Index di-cache lokal dengan waktu ambil
+  supaya daftar tetap tampil offline; tombol segarkan mengambil ulang.
+- Repo bawaan: **Keiyoushi**
+  (`https://github.com/keiyoushi/extensions/raw/repo/index.pb`), dipilih
+  oleh pemilik aplikasi. Tab **Repo** untuk menambah/menghapus repo lain
+  (URL `index.pb` https) dan memasang ekstensi dari file APK pilihan
+  sendiri. Repo tersimpan persisten dan ikut backup.
+- Memasang ekstensi mengunduh APK ke cache, **memverifikasi tanda
+  tangannya cocok dengan fingerprint repo**, lalu membuka installer
+  sistem — pengguna selalu mengonfirmasi, tidak pernah diam-diam.
+  Android mungkin meminta izin "Pasang aplikasi tidak dikenal" untuk
+  ZenRead terlebih dahulu. Setelah terpasang, daftar Terpasang
+  disegarkan otomatis saat kembali ke aplikasi.
+- Fingerprint kunci penandatangan repo ditampilkan di tab Repo, diingat
+  pertama kali dipercaya, dan **diperingatkan bila berubah**.
+
+### Peringatan keamanan
+
+Ekstensi adalah **kode pihak ketiga yang berjalan di dalam ZenRead**
+dengan izin yang sama seperti aplikasi ini. Pasang hanya ekstensi dari
+repo yang benar-benar dipercaya. ZenRead tidak mengunduh atau memasang
+ekstensi apa pun secara bawaan/diam-diam.
+
+### Batasan jujur v1.1
+
+- Belum ada bypass Cloudflare WebView seperti Mihon; situs yang
+  menantang Cloudflare bisa gagal dimuat di ekstensi tertentu.
+- Layar pengaturan ekstensi belum ditampilkan (nilai bawaan dipakai).
+- Ekstensi yang membutuhkan pustaka induk di luar yang disediakan
+  (mis. API internal Mihon yang lebih baru) bisa gagal dimuat; pesan
+  kesalahannya ditampilkan per ekstensi.
+- Pencarian hanya halaman pertama hasil; belum ada gulir tanpa akhir.
 
 ## Fitur v1.0.0
 
@@ -39,10 +108,8 @@ terpasang berdampingan dengan APK fork (`id.zen.zenread`) maupun Mihon asli.
   tersimpan, jadi tetap tampil saat offline.
 - Error jaringan/rate-limit ditampilkan sebagai pesan ramah dengan tombol
   **Coba lagi**; semua layar online punya indikator loading.
-- **Catatan jujur:** ini sistem sumber *internal* — sumber baru ditambah
-  di kode (`Source` + `SourceRegistry` di `Online.kt`). Ini **bukan**
-  sistem ekstensi APK terpisah ala Mihon; tidak ada plugin pihak ketiga
-  yang dimuat saat runtime.
+- Sejak v1.1 MangaDex berdampingan dengan sumber dari ekstensi
+  Tachiyomi/Mihon (lihat bagian Ekstensi di bawah).
 
 ### Unduh chapter offline
 
@@ -168,8 +235,7 @@ Tanpa file itu, build debug dan CI tetap berjalan seperti biasa.
 
 ## Batasan & roadmap tersisa
 
-- Sumber online baru harus ditambah di kode; belum ada sistem ekstensi
-  pihak ketiga.
+- Ekstensi Cloudflare/pengaturan ekstensi: lihat batasan v1.1 di atas.
 - Judul impor Mihon belum terhubung otomatis ke sumber bacaan.
 - Notifikasi chapter baru bukan pemantauan latar.
 - Belum ada: pelacakan selain AniList, unduhan latar terjadwal, sinkron

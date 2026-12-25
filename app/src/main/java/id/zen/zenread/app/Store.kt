@@ -37,6 +37,7 @@ data class SavedComic(
     val status: String? = null,
     val importedReadCount: Int = 0,
     val chapters: List<SavedChapter> = emptyList(),
+    val coverHeaders: Map<String, String> = emptyMap(),
 ) {
     fun toComic(): Comic {
         val palette = savedPalette[(title.hashCode() and Int.MAX_VALUE) % savedPalette.size]
@@ -52,7 +53,7 @@ data class SavedComic(
             coverBottom = palette.second,
             accent = Color(0xFFF5B544),
             isSample = false,
-            coverPage = coverUrl?.let { PageRef.Remote(it) },
+            coverPage = coverUrl?.let { PageRef.Remote(it, coverHeaders) },
             localChapters = chapters.mapIndexed { index, ch ->
                 Chapter(
                     comicId = id,
@@ -87,6 +88,7 @@ data class SavedComic(
         put("coverUrl", coverUrl ?: JSONObject.NULL)
         put("status", status ?: JSONObject.NULL)
         put("importedReadCount", importedReadCount)
+        put("coverHeaders", JSONObject(coverHeaders))
         put("chapters", JSONArray().apply {
             chapters.forEach { ch ->
                 put(JSONObject().apply {
@@ -127,6 +129,9 @@ data class SavedComic(
                         pages = ch.optInt("pages", 0),
                     )
                 },
+                coverHeaders = obj.optJSONObject("coverHeaders")?.let { headers ->
+                    headers.keys().asSequence().associateWith { headers.optString(it) }
+                } ?: emptyMap(),
             )
         }
 
@@ -143,6 +148,7 @@ data class SavedComic(
             coverUrl = comic.coverUrl,
             status = comic.status,
             importedReadCount = comic.importedReadCount,
+            coverHeaders = comic.coverHeaders,
             chapters = chaptersOf(comic).map { ch ->
                 SavedChapter(ch.remoteId, ch.title, ch.numberLabel, ch.language, ch.pages)
             },
@@ -199,6 +205,8 @@ data class AppState(
     val knownLatestChapter: Map<String, String> = emptyMap(),
     /** comicId yang punya chapter baru belum dilihat. */
     val newChapterBadges: Set<String> = emptySet(),
+    /** Repo ekstensi (index.pb) pilihan pengguna + fingerprint tepercaya. */
+    val extensionRepos: List<ExtensionRepo> = listOf(ExtensionRepo.KEIYOUSHI),
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("categories", JSONArray().apply {
@@ -218,6 +226,14 @@ data class AppState(
         put("lastUpdateCheck", lastUpdateCheck)
         put("knownLatestChapter", JSONObject(knownLatestChapter))
         put("newChapterBadges", JSONArray(newChapterBadges.toList()))
+        put("extensionRepos", JSONArray().apply {
+            extensionRepos.forEach { repo ->
+                put(JSONObject().apply {
+                    put("url", repo.url)
+                    put("trustedFingerprint", repo.trustedFingerprint ?: JSONObject.NULL)
+                })
+            }
+        })
     }
 
     companion object {
@@ -252,6 +268,15 @@ data class AppState(
                 newChapterBadges = obj.optJSONArray("newChapterBadges")
                     ?.let { arr -> (0 until arr.length()).map { arr.getString(it) }.toSet() }
                     ?: emptySet(),
+                extensionRepos = obj.optJSONArray("extensionRepos")?.let { arr ->
+                    (0 until arr.length()).map { i ->
+                        val repo = arr.getJSONObject(i)
+                        ExtensionRepo(
+                            url = repo.optString("url"),
+                            trustedFingerprint = repo.optStringOrNull("trustedFingerprint"),
+                        )
+                    }.filter { it.url.isNotBlank() }
+                } ?: listOf(ExtensionRepo.KEIYOUSHI),
             )
         }
     }
@@ -278,6 +303,8 @@ fun mergeStates(current: AppState, incoming: AppState): AppState {
         disabledSources = current.disabledSources,
         knownLatestChapter = incoming.knownLatestChapter + current.knownLatestChapter,
         newChapterBadges = current.newChapterBadges + incoming.newChapterBadges,
+        extensionRepos = (current.extensionRepos + incoming.extensionRepos)
+            .distinctBy { it.url },
     )
 }
 

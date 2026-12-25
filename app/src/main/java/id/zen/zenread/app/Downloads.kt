@@ -64,16 +64,28 @@ fun downloadChapter(
     chapter: Chapter,
     pageUrls: List<String>,
     onProgress: (Int, Int) -> Unit,
+): DownloadedChapter = downloadChapterRefs(
+    context, comic, chapter, pageUrls.map { PageRef.Remote(it) }, onProgress,
+)
+
+/** Unduh halaman dari PageRef.Remote (header sumber ikut dipakai). */
+fun downloadChapterRefs(
+    context: Context,
+    comic: Comic,
+    chapter: Chapter,
+    pageRefs: List<PageRef>,
+    onProgress: (Int, Int) -> Unit,
 ): DownloadedChapter {
+    val pageUrls = pageRefs.filterIsInstance<PageRef.Remote>()
     require(pageUrls.isNotEmpty()) { "Chapter ini tidak punya halaman untuk diunduh." }
     val targetDir = downloadDirFor(context, comic.id, chapter.key)
     val tmpDir = File(targetDir.parentFile, targetDir.name + ".tmp")
     tmpDir.deleteRecursively()
     tmpDir.mkdirs()
     try {
-        pageUrls.forEachIndexed { index, url ->
+        pageUrls.forEachIndexed { index, page ->
             val pageFile = File(tmpDir, "%03d.img".format(index + 1))
-            Net.downloadToFile(url, pageFile)
+            Net.downloadToFile(page.url, pageFile, page.headers)
             onProgress(index + 1, pageUrls.size)
         }
         File(tmpDir, "meta.json").writeText(

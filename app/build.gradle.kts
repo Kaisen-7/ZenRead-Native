@@ -27,8 +27,8 @@ android {
         applicationId = "id.zen.zenread.native"
         minSdk = 26
         targetSdk = 35
-        versionCode = 10
-        versionName = "1.0.0"
+        versionCode = 11
+        versionName = "1.1.0"
     }
 
     signingConfigs {
@@ -81,6 +81,15 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-core")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3")
+    // Lapisan kompatibilitas ekstensi Mihon/Tachiyomi (v1.1): pustaka yang
+    // diharapkan ekstensi dari aplikasi induk. Lihat NOTICE.md.
+    // OkHttp 4.12: versi 5.3+ dikompilasi Kotlin 2.2, tidak terbaca compiler 2.0 proyek ini.
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("org.jsoup:jsoup:1.18.3")
+    implementation("io.reactivex:rxjava:1.3.8")
+    implementation("uy.kohesive.injekt:injekt-core:1.16.1")
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.8.1")
+    implementation("androidx.preference:preference-ktx:1.2.1")
     testImplementation("junit:junit:4.13.2")
     // org.json asli untuk unit test JVM; di perangkat memakai org.json bawaan Android.
     testImplementation("org.json:json:20240303")

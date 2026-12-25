@@ -215,6 +215,16 @@ fun ZenReadApp() {
     ) { uris -> uris.forEach { addSource(SourceKind.ARCHIVE, it) } }
 
     LaunchedEffect(Unit) { sources.forEach { scanOne(it) } }
+    // Muat sumber ekstensi terpasang sejak awal supaya judul favorit dari
+    // ekstensi bisa dibuka tanpa mampir ke Jelajah dulu.
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val extensions = loadInstalledExtensions(context)
+                SourceRegistry.registerExtensionSources(extensions.flatMap { it.sources })
+            }
+        }
+    }
 
     fun toggleFavorite(comicId: String) {
         val adding = comicId !in favorites
@@ -294,16 +304,13 @@ fun ZenReadApp() {
                                     ?: throw NetworkException(
                                         "Judul ini belum terhubung ke sumber bacaan.",
                                     )
-                                val urls = source.pages(chapter)
-                                if (urls.isEmpty()) {
+                                val refs = source.pageRefs(chapter)
+                                if (refs.isEmpty()) {
                                     throw NetworkException(
                                         "Sumber tidak memberi halaman untuk chapter ini.",
                                     )
                                 }
-                                chapter.copy(
-                                    pageRefs = urls.map { PageRef.Remote(it) },
-                                    pages = urls.size,
-                                )
+                                chapter.copy(pageRefs = refs, pages = refs.size)
                             }
                         }
                     }
@@ -326,8 +333,8 @@ fun ZenReadApp() {
                 runCatching {
                     val source = SourceRegistry.byId(comic.sourceId)
                         ?: throw NetworkException("Chapter ini bukan dari sumber online.")
-                    val urls = source.pages(chapter)
-                    downloadChapter(context, comic, chapter, urls) { done, total ->
+                    val refs = source.pageRefs(chapter)
+                    downloadChapterRefs(context, comic, chapter, refs) { done, total ->
                         scope.launch {
                             downloadProgress[chapter.key] = "Mengunduh $done/$total"
                         }
@@ -575,6 +582,8 @@ fun ZenReadApp() {
                                     )
                                 }
                             },
+                            appState = appState,
+                            onUpdateState = { updateState(it) },
                             seedQuery = browseSeedQuery,
                             onSeedConsumed = { browseSeedQuery = null },
                             onOnlineResults = { results ->
@@ -670,7 +679,7 @@ private fun SearchField(
     )
 }
 
-private sealed interface BitmapState {
+internal sealed interface BitmapState {
     data object Loading : BitmapState
     data class Ready(val bitmap: Bitmap) : BitmapState
     data object Failed : BitmapState
@@ -678,7 +687,7 @@ private sealed interface BitmapState {
 
 /** Muat + decode gambar halaman/sampul di background, ter-sample ke [targetWidth]. */
 @Composable
-private fun rememberPageBitmap(page: PageRef, targetWidth: Int): BitmapState {
+internal fun rememberPageBitmap(page: PageRef, targetWidth: Int): BitmapState {
     val context = LocalContext.current
     val state by produceState<BitmapState>(BitmapState.Loading, page, targetWidth) {
         value = BitmapState.Loading
@@ -999,6 +1008,8 @@ private fun BrowseScreen(
     onRemoveSource: (LocalSource) -> Unit,
     disabledSources: Set<String>,
     onToggleSource: (String, Boolean) -> Unit,
+    appState: AppState,
+    onUpdateState: ((AppState) -> AppState) -> Unit,
     seedQuery: String?,
     onSeedConsumed: () -> Unit,
     onOnlineResults: (List<Comic>) -> Unit,
@@ -1010,10 +1021,18 @@ private fun BrowseScreen(
     var onlineLoading by remember { mutableStateOf(false) }
     var onlineError by remember { mutableStateOf<String?>(null) }
     var onlineMode by remember { mutableStateOf("") }
+    var sourcesList by remember { mutableStateOf(SourceRegistry.all) }
+    var selectedSourceId by remember { mutableStateOf<String?>(null) }
+    var filterState by remember { mutableStateOf<List<UiFilter>>(emptyList()) }
+    var showFilters by remember { mutableStateOf(false) }
     val browseScope = rememberCoroutineScope()
 
-    fun runOnline(mode: String, text: String) {
-        val source = SourceRegistry.all.firstOrNull { it.id !in disabledSources }
+    val selectedSource = sourcesList.firstOrNull {
+        it.id == selectedSourceId && it.id !in disabledSources
+    } ?: sourcesList.firstOrNull { it.id !in disabledSources }
+
+    fun runOnline(mode: String, text: String, explicitSource: Source? = null) {
+        val source = explicitSource ?: selectedSource
         if (source == null) {
             onlineError = "Semua sumber online nonaktif. Aktifkan satu sumber dulu."
             return
@@ -1024,7 +1043,15 @@ private fun BrowseScreen(
         browseScope.launch {
             val outcome = withContext(Dispatchers.IO) {
                 runCatching {
-                    if (mode == "populer") source.popular() else source.search(text)
+                    when (mode) {
+                        "populer" -> source.popular()
+                        "terbaru" -> source.latest()
+                        else -> if (filterState.isNotEmpty()) {
+                            source.searchFiltered(text, filterState)
+                        } else {
+                            source.search(text)
+                        }
+                    }
                 }
             }
             onlineLoading = false
@@ -1036,6 +1063,14 @@ private fun BrowseScreen(
                 }
             }.onFailure {
                 onlineError = it.message ?: "Gagal terhubung ke sumber online."
+            }
+        }
+    }
+
+    fun loadFilters(source: Source) {
+        browseScope.launch {
+            filterState = withContext(Dispatchers.IO) {
+                runCatching { source.filters() }.getOrDefault(emptyList())
             }
         }
     }
@@ -1066,27 +1101,51 @@ private fun BrowseScreen(
             item {
                 Text("Sumber online", fontWeight = FontWeight.Bold, fontSize = 16.sp)
             }
-            items(SourceRegistry.all, key = { it.id }) { source ->
-                val enabled = source.id !in disabledSources
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = ZenSurface),
-                ) {
-                    Column(Modifier.padding(16.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
+            item {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(sourcesList, key = { it.id }) { source ->
+                        FilterChip(
+                            selected = selectedSource?.id == source.id,
+                            onClick = {
+                                selectedSourceId = source.id
+                                filterState = emptyList()
+                                showFilters = false
+                                loadFilters(source)
+                            },
+                            label = {
                                 Text(
-                                    "${source.name} (${source.language})",
-                                    fontWeight = FontWeight.SemiBold,
+                                    source.name +
+                                        if (source.language.isNotBlank()) {
+                                            " (${source.language})"
+                                        } else {
+                                            ""
+                                        },
                                 )
-                                Text(source.description, color = ZenMuted, fontSize = 12.sp)
+                            },
+                        )
+                    }
+                }
+            }
+            selectedSource?.let { source ->
+                item {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(containerColor = ZenSurface),
+                    ) {
+                        Column(Modifier.padding(16.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        "${source.name} (${source.language})",
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    Text(source.description, color = ZenMuted, fontSize = 12.sp)
+                                }
+                                Switch(
+                                    checked = source.id !in disabledSources,
+                                    onCheckedChange = { onToggleSource(source.id, it) },
+                                )
                             }
-                            Switch(
-                                checked = enabled,
-                                onCheckedChange = { onToggleSource(source.id, it) },
-                            )
-                        }
-                        if (enabled) {
                             Spacer(Modifier.height(10.dp))
                             OutlinedTextField(
                                 value = onlineQuery,
@@ -1100,7 +1159,7 @@ private fun BrowseScreen(
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Button(
                                     onClick = { runOnline("cari", onlineQuery) },
-                                    enabled = !onlineLoading && onlineQuery.isNotBlank(),
+                                    enabled = !onlineLoading,
                                     modifier = Modifier.weight(1f),
                                 ) { Text("Cari") }
                                 OutlinedButton(
@@ -1108,6 +1167,108 @@ private fun BrowseScreen(
                                     enabled = !onlineLoading,
                                     modifier = Modifier.weight(1f),
                                 ) { Text("Populer") }
+                                if (source.supportsLatest) {
+                                    OutlinedButton(
+                                        onClick = { runOnline("terbaru", "") },
+                                        enabled = !onlineLoading,
+                                        modifier = Modifier.weight(1f),
+                                    ) { Text("Terbaru") }
+                                }
+                            }
+                            if (filterState.isNotEmpty()) {
+                                TextButton(onClick = { showFilters = !showFilters }) {
+                                    Text(if (showFilters) "Sembunyikan filter" else "Filter pencarian")
+                                }
+                                if (showFilters) {
+                                    filterState.forEachIndexed { index, filter ->
+                                        when (filter.kind) {
+                                            UiFilter.Kind.HEADER -> Text(
+                                                filter.name,
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontSize = 13.sp,
+                                                modifier = Modifier.padding(top = 8.dp),
+                                            )
+                                            UiFilter.Kind.TEXT -> OutlinedTextField(
+                                                value = filter.text,
+                                                onValueChange = { value ->
+                                                    filterState = filterState.mapIndexed { i, f ->
+                                                        if (i == index) f.copy(text = value) else f
+                                                    }
+                                                },
+                                                modifier = Modifier.fillMaxWidth(),
+                                                placeholder = { Text(filter.name) },
+                                                singleLine = true,
+                                                shape = RoundedCornerShape(12.dp),
+                                            )
+                                            UiFilter.Kind.CHECKBOX -> Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Text(filter.name, Modifier.weight(1f), fontSize = 13.sp)
+                                                Switch(
+                                                    checked = filter.checked,
+                                                    onCheckedChange = { value ->
+                                                        filterState = filterState.mapIndexed { i, f ->
+                                                            if (i == index) {
+                                                                f.copy(checked = value)
+                                                            } else {
+                                                                f
+                                                            }
+                                                        }
+                                                    },
+                                                )
+                                            }
+                                            UiFilter.Kind.SELECT -> Column {
+                                                Text(filter.name, fontSize = 13.sp, color = ZenMuted)
+                                                LazyRow(
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                ) {
+                                                    items(filter.values) { value ->
+                                                        val valueIndex = filter.values.indexOf(value)
+                                                        FilterChip(
+                                                            selected = filter.selectedIndex == valueIndex,
+                                                            onClick = {
+                                                                filterState = filterState
+                                                                    .mapIndexed { i, f ->
+                                                                        if (i == index) {
+                                                                            f.copy(
+                                                                                selectedIndex = valueIndex,
+                                                                            )
+                                                                        } else {
+                                                                            f
+                                                                        }
+                                                                    }
+                                                            },
+                                                            label = { Text(value, fontSize = 12.sp) },
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            UiFilter.Kind.TRI_STATE -> Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Text(filter.name, Modifier.weight(1f), fontSize = 13.sp)
+                                                listOf("Abaikan", "Ya", "Tidak")
+                                                    .forEachIndexed { stateIndex, label ->
+                                                        FilterChip(
+                                                            selected = filter.triState == stateIndex,
+                                                            onClick = {
+                                                                filterState = filterState
+                                                                    .mapIndexed { i, f ->
+                                                                        if (i == index) {
+                                                                            f.copy(triState = stateIndex)
+                                                                        } else {
+                                                                            f
+                                                                        }
+                                                                    }
+                                                            },
+                                                            label = { Text(label, fontSize = 11.sp) },
+                                                        )
+                                                        Spacer(Modifier.width(4.dp))
+                                                    }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                             if (onlineLoading) {
                                 Spacer(Modifier.height(10.dp))
@@ -1138,6 +1299,25 @@ private fun BrowseScreen(
                         }
                     }
                 }
+            }
+            item {
+                ExtensionSection(
+                    appState = appState,
+                    onUpdateState = onUpdateState,
+                    disabledSources = disabledSources,
+                    onToggleSource = onToggleSource,
+                    onSourcesChanged = { sourcesList = SourceRegistry.all },
+                    onSelectSource = { sourceId ->
+                        selectedSourceId = sourceId
+                        filterState = emptyList()
+                        val source = SourceRegistry.byId(sourceId)
+                        if (source != null) {
+                            loadFilters(source)
+                            runOnline("populer", "", source)
+                        }
+                    },
+                    onNotice = { message -> onlineError = message },
+                )
             }
             if (onlineResults.isNotEmpty()) {
                 item {
@@ -1176,7 +1356,7 @@ private fun BrowseScreen(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                "Online · MangaDex" +
+                                "Online" +
                                     (comic.status?.let { " · $it" } ?: "") +
                                     if (comic.id in favorites) " · favorit" else "",
                                 color = ZenMuted,
