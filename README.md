@@ -24,17 +24,43 @@ terpasang berdampingan dengan APK fork (`id.zen.zenread`) maupun Mihon asli.
 - Lisensi: MIT (lihat `LICENSE`); lapisan kompatibilitas ekstensi
   diadaptasi dari Mihon berlisensi Apache 2.0 (lihat `NOTICE.md`).
 
+## Fitur v1.1.1 — Jelajah seperti Mihon
+
+- Jelajah punya tab atas **Sumber | Ekstensi** (badge angka di tab
+  Ekstensi = jumlah pembaruan tertunda).
+- Tab **Ekstensi** adalah satu daftar bergulir berkelompok seperti
+  Mihon: **Pembaruan tertunda** (dengan tombol **Perbarui semuanya**,
+  dipasang satu per satu lewat installer sistem), **Terpasang**, lalu
+  ekstensi yang tersedia per bahasa (Indonesia paling atas, lalu semua
+  bahasa (all), Inggris, dan bahasa lain) — ekstensi terpasang tidak
+  diduplikasi di daftar tersedia. Baris: ikon, nama, repo,
+  "Indonesia • versi", badge **18+**, ikon roda gigi (pengaturan:
+  aktif/nonaktif, jelajahi, info) dan ikon unduh di kanan. Pencarian
+  tersedia; bawaan semua tampil termasuk 18+ ber-badge, dengan pilihan
+  **Sembunyikan 18+** yang terlihat jelas.
+- Kelola repo dari menu titik tiga > **Tempat ekstensi** (daftar repo,
+  tambah URL `index.pb`, hapus, segarkan, pasang dari file APK).
+  Repo bawaan Keiyoushi dimuat otomatis saat tab Ekstensi pertama
+  dibuka; menambah repo langsung memuat dan menampilkan daftarnya.
+- Tab **Sumber** berkelompok seperti Mihon: **Disematkan** (pin),
+  **Terakhir digunakan**, **Semua**, **Indonesia**, bahasa lain, dan
+  **Lainnya** (MangaDex). Tiap baris: ikon, nama, bahasa, tautan
+  **Terbaru** (atau Populer bila sumber tidak mendukung terbaru), dan
+  ikon pin untuk menyematkan sumber ke atas. Pin dan terakhir
+  digunakan tersimpan persisten dan ikut backup. Ketuk baris membuka
+  jelajah sumber (Cari/Populer/Terbaru/filter).
+
 ## Fitur v1.1.0 — ekstensi Mihon/Tachiyomi + repo Keiyoushi
 
 ### Ekstensi terpasang
 
 - ZenRead mendeteksi APK ekstensi Tachiyomi/Mihon yang sudah terpasang di
   perangkat (uses-feature `tachiyomi.extension`), memuat kelas sumbernya,
-  dan menampilkannya di Jelajah > **Ekstensi** > tab **Terpasang**:
+   dan menampilkannya di kelompok **Terpasang** tab Ekstensi Jelajah:
   nama, versi, versi lib, tanda NSFW, saklar aktif/nonaktif per sumber,
   dan tombol jelajahi. Ekstensi yang sama dengan yang dipakai Mihon bisa
   langsung dipakai tanpa pasang ulang.
-- Sumber ekstensi masuk pemilih sumber di Jelajah berdampingan dengan
+- Sumber ekstensi masuk daftar sumber di Jelajah berdampingan dengan
   MangaDex: **Cari** (dengan filter dasar teks/checkbox/select/tri-state
   bila ekstensi menyediakannya), **Populer**, dan **Terbaru** bila
   didukung. Judulnya bisa difavoritkan, dibaca dengan reader yang sama,
@@ -52,14 +78,14 @@ terpasang berdampingan dengan APK fork (`id.zen.zenread`) maupun Mihon asli.
 
 ### Repo ekstensi (Keiyoushi)
 
-- Tab **Tersedia** mengambil index repo (`index.pb`, gzip protobuf yang
-  di-parse sendiri) dan menampilkan ekstensi yang bisa dipasang: cari,
-  saring bahasa (Indonesia/all/Inggris), tanda NSFW, ikon, versi, status
+- Sub-tab **Tersedia** mengambil index repo (`index.pb`, gzip protobuf
+  yang di-parse sendiri) dan menampilkan ekstensi yang bisa dipasang
+  berkelompok per bahasa: cari, badge 18+, ikon, versi, status
   terpasang/pembaruan tersedia. Index di-cache lokal dengan waktu ambil
   supaya daftar tetap tampil offline; tombol segarkan mengambil ulang.
 - Repo bawaan: **Keiyoushi**
   (`https://github.com/keiyoushi/extensions/raw/repo/index.pb`), dipilih
-  oleh pemilik aplikasi. Tab **Repo** untuk menambah/menghapus repo lain
+  oleh pemilik aplikasi. Menu **Kelola repo** untuk menambah/menghapus repo lain
   (URL `index.pb` https) dan memasang ekstensi dari file APK pilihan
   sendiri. Repo tersimpan persisten dan ikut backup.
 - Memasang ekstensi mengunduh APK ke cache, **memverifikasi tanda
@@ -68,7 +94,7 @@ terpasang berdampingan dengan APK fork (`id.zen.zenread`) maupun Mihon asli.
   Android mungkin meminta izin "Pasang aplikasi tidak dikenal" untuk
   ZenRead terlebih dahulu. Setelah terpasang, daftar Terpasang
   disegarkan otomatis saat kembali ke aplikasi.
-- Fingerprint kunci penandatangan repo ditampilkan di tab Repo, diingat
+- Fingerprint kunci penandatangan repo ditampilkan di Kelola repo, diingat
   pertama kali dipercaya, dan **diperingatkan bila berubah**.
 
 ### Peringatan keamanan

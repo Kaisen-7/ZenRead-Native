@@ -207,6 +207,10 @@ data class AppState(
     val newChapterBadges: Set<String> = emptySet(),
     /** Repo ekstensi (index.pb) pilihan pengguna + fingerprint tepercaya. */
     val extensionRepos: List<ExtensionRepo> = listOf(ExtensionRepo.KEIYOUSHI),
+    /** Sumber yang disematkan (pin) di tab Sumber Jelajah. */
+    val pinnedSources: Set<String> = emptySet(),
+    /** Sumber terakhir dibuka, terbaru di depan (maks 5). */
+    val recentSources: List<String> = emptyList(),
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("categories", JSONArray().apply {
@@ -226,6 +230,8 @@ data class AppState(
         put("lastUpdateCheck", lastUpdateCheck)
         put("knownLatestChapter", JSONObject(knownLatestChapter))
         put("newChapterBadges", JSONArray(newChapterBadges.toList()))
+        put("pinnedSources", JSONArray(pinnedSources.toList()))
+        put("recentSources", JSONArray(recentSources))
         put("extensionRepos", JSONArray().apply {
             extensionRepos.forEach { repo ->
                 put(JSONObject().apply {
@@ -268,6 +274,12 @@ data class AppState(
                 newChapterBadges = obj.optJSONArray("newChapterBadges")
                     ?.let { arr -> (0 until arr.length()).map { arr.getString(it) }.toSet() }
                     ?: emptySet(),
+                pinnedSources = obj.optJSONArray("pinnedSources")
+                    ?.let { arr -> (0 until arr.length()).map { arr.getString(it) }.toSet() }
+                    ?: emptySet(),
+                recentSources = obj.optJSONArray("recentSources")
+                    ?.let { arr -> (0 until arr.length()).map { arr.getString(it) } }
+                    ?: emptyList(),
                 extensionRepos = obj.optJSONArray("extensionRepos")?.let { arr ->
                     (0 until arr.length()).map { i ->
                         val repo = arr.getJSONObject(i)
@@ -305,6 +317,9 @@ fun mergeStates(current: AppState, incoming: AppState): AppState {
         newChapterBadges = current.newChapterBadges + incoming.newChapterBadges,
         extensionRepos = (current.extensionRepos + incoming.extensionRepos)
             .distinctBy { it.url },
+        pinnedSources = current.pinnedSources + incoming.pinnedSources,
+        recentSources = (current.recentSources + incoming.recentSources)
+            .distinct().take(5),
     )
 }
 

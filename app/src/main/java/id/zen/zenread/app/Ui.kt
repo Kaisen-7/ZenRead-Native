@@ -64,6 +64,8 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -1021,6 +1023,8 @@ private fun BrowseScreen(
     var onlineLoading by remember { mutableStateOf(false) }
     var onlineError by remember { mutableStateOf<String?>(null) }
     var onlineMode by remember { mutableStateOf("") }
+    var browseTab by remember { mutableStateOf("sumber") }
+    var pendingUpdateCount by remember { mutableStateOf(0) }
     var sourcesList by remember { mutableStateOf(SourceRegistry.all) }
     var selectedSourceId by remember { mutableStateOf<String?>(null) }
     var filterState by remember { mutableStateOf<List<UiFilter>>(emptyList()) }
@@ -1075,6 +1079,20 @@ private fun BrowseScreen(
         }
     }
 
+    fun openSource(source: Source, mode: String) {
+        if (source.id in disabledSources) onToggleSource(source.id, true)
+        selectedSourceId = source.id
+        filterState = emptyList()
+        showFilters = false
+        onUpdateState { state ->
+            state.copy(
+                recentSources = recordRecentSource(state.recentSources, source.id),
+            )
+        }
+        loadFilters(source)
+        runOnline(mode, "", source)
+    }
+
     LaunchedEffect(seedQuery) {
         if (seedQuery != null) {
             onlineQuery = seedQuery
@@ -1091,6 +1109,67 @@ private fun BrowseScreen(
 
     Column(Modifier.fillMaxSize()) {
         ScreenHeader("Jelajah", "Sumber online, lokal, dan katalog")
+        TabRow(selectedTabIndex = if (browseTab == "sumber") 0 else 1) {
+            Tab(
+                selected = browseTab == "sumber",
+                onClick = { browseTab = "sumber" },
+                text = { Text("Sumber") },
+            )
+            Tab(
+                selected = browseTab == "ekstensi",
+                onClick = { browseTab = "ekstensi" },
+                text = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Ekstensi")
+                        if (pendingUpdateCount > 0) {
+                            Spacer(Modifier.width(6.dp))
+                            Box(
+                                Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(ZenAmber)
+                                    .padding(horizontal = 7.dp, vertical = 1.dp),
+                            ) {
+                                Text(
+                                    pendingUpdateCount.toString(),
+                                    color = Color(0xFF1A1206),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                        }
+                    }
+                },
+            )
+        }
+        if (browseTab == "ekstensi") {
+            ExtensionScreen(
+                appState = appState,
+                onUpdateState = onUpdateState,
+                disabledSources = disabledSources,
+                onToggleSource = onToggleSource,
+                onSourcesChanged = { sourcesList = SourceRegistry.all },
+                onPendingUpdatesChanged = { pendingUpdateCount = it },
+                onSelectSource = { sourceId ->
+                    browseTab = "sumber"
+                    selectedSourceId = sourceId
+                    onUpdateState { state ->
+                        state.copy(
+                            recentSources = recordRecentSource(
+                                state.recentSources, sourceId,
+                            ),
+                        )
+                    }
+                    filterState = emptyList()
+                    val source = SourceRegistry.byId(sourceId)
+                    if (source != null) {
+                        loadFilters(source)
+                        runOnline("populer", "", source)
+                    }
+                },
+                onNotice = { message -> onlineError = message },
+            )
+            return@Column
+        }
         SearchField(query, { query = it }, "Cari judul lokal atau contoh…")
 
         LazyColumn(
@@ -1098,31 +1177,101 @@ private fun BrowseScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier.fillMaxSize(),
         ) {
-            item {
-                Text("Sumber online", fontWeight = FontWeight.Bold, fontSize = 16.sp)
-            }
-            item {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(sourcesList, key = { it.id }) { source ->
-                        FilterChip(
-                            selected = selectedSource?.id == source.id,
-                            onClick = {
-                                selectedSourceId = source.id
-                                filterState = emptyList()
-                                showFilters = false
-                                loadFilters(source)
-                            },
-                            label = {
+            // Daftar sumber berkelompok seperti Mihon: Disematkan,
+            // Terakhir digunakan, Semua, Indonesia, bahasa lain, Lainnya.
+            val sourceGroups = groupBrowseSources(
+                sourcesList, appState.pinnedSources, appState.recentSources,
+            )
+            sourceGroups.forEach { (groupLabel, groupSources) ->
+                item(key = "source-header-$groupLabel") {
+                    Text(
+                        groupLabel,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp,
+                        color = ZenAmber,
+                    )
+                }
+                items(
+                    groupSources,
+                    key = { "source-$groupLabel-" + it.id },
+                ) { source ->
+                    val pinned = source.id in appState.pinnedSources
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable { openSource(source, "populer") }
+                            .padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        val adapter = source as? ExtensionSourceAdapter
+                        if (adapter != null) {
+                            InstalledPackageIcon(adapter.pkgName, source.name)
+                        } else {
+                            Box(
+                                Modifier
+                                    .size(48.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(ZenSurface),
+                                contentAlignment = Alignment.Center,
+                            ) {
                                 Text(
-                                    source.name +
-                                        if (source.language.isNotBlank()) {
-                                            " (${source.language})"
-                                        } else {
-                                            ""
-                                        },
+                                    source.name.take(1).uppercase(),
+                                    color = ZenMuted,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                        }
+                        Spacer(Modifier.width(14.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                source.name,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                shortLanguageLabel(source.language) +
+                                    if (source.id in disabledSources) {
+                                        " · nonaktif"
+                                    } else {
+                                        ""
+                                    },
+                                color = ZenMuted,
+                                fontSize = 12.sp,
+                            )
+                        }
+                        TextButton(
+                            onClick = {
+                                openSource(
+                                    source,
+                                    if (source.supportsLatest) {
+                                        "terbaru"
+                                    } else {
+                                        "populer"
+                                    },
                                 )
                             },
-                        )
+                        ) { Text("Terbaru") }
+                        IconButton(
+                            onClick = {
+                                onUpdateState { state ->
+                                    state.copy(
+                                        pinnedSources = togglePinnedSource(
+                                            state.pinnedSources, source.id,
+                                        ),
+                                    )
+                                }
+                            },
+                        ) {
+                            PinIcon(
+                                pinned = pinned,
+                                contentDescription = if (pinned) {
+                                    "Lepas sematan ${source.name}"
+                                } else {
+                                    "Sematkan ${source.name}"
+                                },
+                            )
+                        }
                     }
                 }
             }
@@ -1299,25 +1448,6 @@ private fun BrowseScreen(
                         }
                     }
                 }
-            }
-            item {
-                ExtensionSection(
-                    appState = appState,
-                    onUpdateState = onUpdateState,
-                    disabledSources = disabledSources,
-                    onToggleSource = onToggleSource,
-                    onSourcesChanged = { sourcesList = SourceRegistry.all },
-                    onSelectSource = { sourceId ->
-                        selectedSourceId = sourceId
-                        filterState = emptyList()
-                        val source = SourceRegistry.byId(sourceId)
-                        if (source != null) {
-                            loadFilters(source)
-                            runOnline("populer", "", source)
-                        }
-                    },
-                    onNotice = { message -> onlineError = message },
-                )
             }
             if (onlineResults.isNotEmpty()) {
                 item {
@@ -2154,4 +2284,34 @@ internal fun RealReaderPage(
             }
         }
     }
+}
+
+/** Ikon pin (sematkan sumber) — tidak ada di material-icons-core. */
+@Composable
+private fun PinIcon(pinned: Boolean, contentDescription: String) {
+    val color = if (pinned) ZenAmber else ZenMuted
+    Canvas(Modifier.size(22.dp)) {
+        val stroke = size.minDimension * 0.09f
+        // Kepala pin.
+        drawCircle(
+            color = color,
+            radius = size.minDimension * 0.20f,
+            center = Offset(size.width * 0.5f, size.height * 0.30f),
+            style = if (pinned) {
+                androidx.compose.ui.graphics.drawscope.Fill
+            } else {
+                androidx.compose.ui.graphics.drawscope.Stroke(width = stroke)
+            },
+        )
+        // Jarum pin.
+        drawLine(
+            color = color,
+            start = Offset(size.width * 0.5f, size.height * 0.48f),
+            end = Offset(size.width * 0.5f, size.height * 0.90f),
+            strokeWidth = stroke,
+            cap = androidx.compose.ui.graphics.StrokeCap.Round,
+        )
+    }
+    @Suppress("UNUSED_EXPRESSION")
+    contentDescription
 }
