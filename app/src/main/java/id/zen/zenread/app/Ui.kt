@@ -140,8 +140,11 @@ fun ZenReadApp() {
     var notice by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val savedComics = appState.savedComics.map { it.toComic() }
-    val allComics = (localComics + savedComics + onlineComics + sampleComics)
+    val allComics = (localComics + savedComics + onlineComics)
         .distinctBy { it.id }
+    // Katalog Jelajah: hanya judul lokal + online/impor tersimpan,
+    // bukan hasil pencarian online sesaat (itu tampil di panel sumber).
+    val catalogComics = (localComics + savedComics).distinctBy { it.id }
 
     fun applyScan(source: LocalSource, result: ScanResult) {
         localComics = localComics.filterNot { comic ->
@@ -555,6 +558,7 @@ fun ZenReadApp() {
                         )
                         Tab.Browse -> BrowseScreen(
                             comics = allComics,
+                            catalogComics = catalogComics,
                             favorites = favorites,
                             sources = sources,
                             sourceErrors = sourceErrors,
@@ -667,13 +671,14 @@ private fun SearchField(
     query: String,
     onQueryChange: (String) -> Unit,
     placeholder: String,
+    contentPadding: PaddingValues = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
 ) {
     OutlinedTextField(
         value = query,
         onValueChange = onQueryChange,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .padding(contentPadding),
         placeholder = { Text(placeholder) },
         leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
         singleLine = true,
@@ -702,9 +707,9 @@ internal fun rememberPageBitmap(page: PageRef, targetWidth: Int): BitmapState {
 }
 
 /**
- * Sampul komik: gambar pertama asli untuk komik lokal (thumbnail
- * ter-sample), atau sampul yang digambar penuh dengan Compose untuk
- * katalog contoh.
+ * Sampul komik: gambar sampul asli bila ada (thumbnail ter-sample),
+ * atau sampul fallback generik berinisial yang digambar Compose untuk
+ * judul tanpa sampul.
  */
 @Composable
 fun ComicCover(comic: Comic, modifier: Modifier = Modifier) {
@@ -820,25 +825,18 @@ private fun ComicGridCard(
             )
             Text(
                 when (comic.kind) {
-                    ComicKind.SAMPLE -> "Contoh"
                     ComicKind.LOCAL -> "Lokal"
                     ComicKind.ONLINE -> "Online"
                     ComicKind.IMPORTED -> "Impor Mihon"
                 } + if (hasNewChapter) " · Baru" else "",
-                color = if (comic.isSample) ZenMuted else Color(0xFF2B1D02),
+                color = Color(0xFF2B1D02),
                 fontSize = 9.sp,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .padding(6.dp)
                     .clip(RoundedCornerShape(8.dp))
-                    .background(
-                        if (comic.isSample) {
-                            Color.Black.copy(alpha = 0.45f)
-                        } else {
-                            ZenAmber
-                        },
-                    )
+                    .background(ZenAmber)
                     .padding(horizontal = 6.dp, vertical = 2.dp),
             )
             IconButton(
@@ -862,7 +860,7 @@ private fun ComicGridCard(
             overflow = TextOverflow.Ellipsis,
         )
         Row(verticalAlignment = Alignment.CenterVertically) {
-            if (comic.isSample) {
+            if (comic.rating > 0.0) {
                 Icon(
                     Icons.Filled.Star,
                     contentDescription = null,
@@ -877,7 +875,11 @@ private fun ComicGridCard(
                 )
             } else {
                 Text(
-                    "${comic.chapterCount} chapter · file lokal",
+                    "${comic.chapterCount} chapter · " + when (comic.kind) {
+                        ComicKind.LOCAL -> "file lokal"
+                        ComicKind.ONLINE -> "online"
+                        ComicKind.IMPORTED -> "impor Mihon"
+                    },
                     color = ZenMuted,
                     fontSize = 11.sp,
                 )
@@ -916,7 +918,6 @@ private fun LibraryScreen(
             category == "Lokal" -> comic.kind == ComicKind.LOCAL
             category == "Online" -> comic.kind == ComicKind.ONLINE
             category == "Impor Mihon" -> comic.kind == ComicKind.IMPORTED
-            category == "Contoh" -> comic.isSample
             category.startsWith("cat:") ->
                 assignments[comic.id]?.contains(category.removePrefix("cat:")) == true
             else -> comic.genre == category
@@ -939,7 +940,7 @@ private fun LibraryScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            items(genres) { genre ->
+            items(libraryFilters) { genre ->
                 FilterChip(
                     selected = category == genre,
                     onClick = { category = genre },
@@ -999,6 +1000,7 @@ private fun LibraryScreen(
 @Composable
 private fun BrowseScreen(
     comics: List<Comic>,
+    catalogComics: List<Comic>,
     favorites: Set<String>,
     sources: List<LocalSource>,
     sourceErrors: Map<String, String>,
@@ -1022,27 +1024,39 @@ private fun BrowseScreen(
     var onlineResults by remember { mutableStateOf<List<Comic>>(emptyList()) }
     var onlineLoading by remember { mutableStateOf(false) }
     var onlineError by remember { mutableStateOf<String?>(null) }
+    var onlineErrorDetail by remember { mutableStateOf<String?>(null) }
     var onlineMode by remember { mutableStateOf("") }
     var browseTab by remember { mutableStateOf("sumber") }
     var pendingUpdateCount by remember { mutableStateOf(0) }
     var sourcesList by remember { mutableStateOf(SourceRegistry.all) }
     var selectedSourceId by remember { mutableStateOf<String?>(null) }
+    // Panel sumber terpilih terbuka hanya setelah sumber dipilih; daftar
+    // sumber + sumber lokal + katalog tampil saat panel tertutup.
+    var sourcePanelOpen by remember { mutableStateOf(false) }
     var filterState by remember { mutableStateOf<List<UiFilter>>(emptyList()) }
     var showFilters by remember { mutableStateOf(false) }
     val browseScope = rememberCoroutineScope()
 
-    val selectedSource = sourcesList.firstOrNull {
-        it.id == selectedSourceId && it.id !in disabledSources
-    } ?: sourcesList.firstOrNull { it.id !in disabledSources }
+    val panelSource = sourcesList.firstOrNull { it.id == selectedSourceId }
+    val selectedSource = panelSource?.takeIf { it.id !in disabledSources }
+        ?: sourcesList.firstOrNull { it.id !in disabledSources }
 
     fun runOnline(mode: String, text: String, explicitSource: Source? = null) {
+        if (explicitSource == null && sourcePanelOpen && panelSource != null &&
+            panelSource.id in disabledSources
+        ) {
+            onlineError = "Sumber ini nonaktif. Aktifkan saklarnya dulu untuk menjelajah."
+            return
+        }
         val source = explicitSource ?: selectedSource
         if (source == null) {
             onlineError = "Semua sumber online nonaktif. Aktifkan satu sumber dulu."
+            onlineErrorDetail = null
             return
         }
         onlineLoading = true
         onlineError = null
+        onlineErrorDetail = null
         onlineMode = mode
         browseScope.launch {
             val outcome = withContext(Dispatchers.IO) {
@@ -1064,9 +1078,11 @@ private fun BrowseScreen(
                 onOnlineResults(results)
                 if (results.isEmpty()) {
                     onlineError = "Tidak ada hasil untuk pencarian itu."
+                    onlineErrorDetail = null
                 }
             }.onFailure {
                 onlineError = it.message ?: "Gagal terhubung ke sumber online."
+                onlineErrorDetail = (it as? NetworkException)?.detail
             }
         }
     }
@@ -1082,6 +1098,7 @@ private fun BrowseScreen(
     fun openSource(source: Source, mode: String) {
         if (source.id in disabledSources) onToggleSource(source.id, true)
         selectedSourceId = source.id
+        sourcePanelOpen = true
         filterState = emptyList()
         showFilters = false
         onUpdateState { state ->
@@ -1097,10 +1114,22 @@ private fun BrowseScreen(
         if (seedQuery != null) {
             onlineQuery = seedQuery
             onSeedConsumed()
-            runOnline("cari", seedQuery)
+            val source = selectedSource
+            if (source != null) {
+                selectedSourceId = source.id
+                sourcePanelOpen = true
+                loadFilters(source)
+                runOnline("cari", seedQuery, source)
+            } else {
+                runOnline("cari", seedQuery)
+            }
         }
     }
-    val filtered = comics.filter {
+    BackHandler(enabled = sourcePanelOpen && browseTab == "sumber") {
+        sourcePanelOpen = false
+    }
+    // Pencarian lokal hanya menyaring katalog lokal/tersimpan di bawah.
+    val catalogFiltered = catalogComics.filter {
         query.isBlank() ||
             it.title.contains(query, ignoreCase = true) ||
             it.genre.contains(query, ignoreCase = true) ||
@@ -1108,7 +1137,14 @@ private fun BrowseScreen(
     }
 
     Column(Modifier.fillMaxSize()) {
-        ScreenHeader("Jelajah", "Sumber online, lokal, dan katalog")
+        ScreenHeader(
+            "Jelajah",
+            if (sourcePanelOpen && panelSource != null && browseTab == "sumber") {
+                panelSource.name
+            } else {
+                "Sumber online, lokal, dan katalog"
+            },
+        )
         TabRow(selectedTabIndex = if (browseTab == "sumber") 0 else 1) {
             Tab(
                 selected = browseTab == "sumber",
@@ -1152,6 +1188,7 @@ private fun BrowseScreen(
                 onSelectSource = { sourceId ->
                     browseTab = "sumber"
                     selectedSourceId = sourceId
+                    sourcePanelOpen = true
                     onUpdateState { state ->
                         state.copy(
                             recentSources = recordRecentSource(
@@ -1166,117 +1203,488 @@ private fun BrowseScreen(
                         runOnline("populer", "", source)
                     }
                 },
-                onNotice = { message -> onlineError = message },
+                onNotice = { message ->
+                    onlineError = message
+                    onlineErrorDetail = null
+                },
             )
             return@Column
         }
-        SearchField(query, { query = it }, "Cari judul lokal atau contoh…")
-
         LazyColumn(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier.fillMaxSize(),
         ) {
-            // Daftar sumber berkelompok seperti Mihon: Disematkan,
-            // Terakhir digunakan, Semua, Indonesia, bahasa lain, Lainnya.
-            val sourceGroups = groupBrowseSources(
-                sourcesList, appState.pinnedSources, appState.recentSources,
-            )
-            sourceGroups.forEach { (groupLabel, groupSources) ->
-                item(key = "source-header-$groupLabel") {
-                    Text(
-                        groupLabel,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 15.sp,
-                        color = ZenAmber,
-                    )
-                }
-                items(
-                    groupSources,
-                    key = { "source-$groupLabel-" + it.id },
-                ) { source ->
-                    val pinned = source.id in appState.pinnedSources
+            if (sourcePanelOpen && panelSource != null) {
+                // Panel sumber terpilih yang ringkas: nama sumber + tombol
+                // kembali di atas pencarian dan daftar hasil. Daftar sumber
+                // berkelompok tidak ikut tampil selama panel terbuka.
+                val source = panelSource
+                item {
                     Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .clickable { openSource(source, "populer") }
-                            .padding(vertical = 6.dp),
+                        Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        val adapter = source as? ExtensionSourceAdapter
-                        if (adapter != null) {
-                            InstalledPackageIcon(adapter.pkgName, source.name)
-                        } else {
-                            Box(
-                                Modifier
-                                    .size(48.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(ZenSurface),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    source.name.take(1).uppercase(),
-                                    color = ZenMuted,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                            }
+                        IconButton(onClick = { sourcePanelOpen = false }) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Kembali ke daftar sumber",
+                            )
                         }
-                        Spacer(Modifier.width(14.dp))
                         Column(Modifier.weight(1f)) {
                             Text(
                                 source.name,
-                                fontWeight = FontWeight.SemiBold,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 17.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
                                 shortLanguageLabel(source.language) +
-                                    if (source.id in disabledSources) {
-                                        " · nonaktif"
-                                    } else {
-                                        ""
-                                    },
+                                    " · " + source.description,
                                 color = ZenMuted,
                                 fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        TextButton(
-                            onClick = {
-                                openSource(
-                                    source,
-                                    if (source.supportsLatest) {
-                                        "terbaru"
-                                    } else {
-                                        "populer"
-                                    },
-                                )
-                            },
-                        ) { Text("Terbaru") }
-                        IconButton(
-                            onClick = {
-                                onUpdateState { state ->
-                                    state.copy(
-                                        pinnedSources = togglePinnedSource(
-                                            state.pinnedSources, source.id,
-                                        ),
-                                    )
+                        Switch(
+                            checked = source.id !in disabledSources,
+                            onCheckedChange = { onToggleSource(source.id, it) },
+                        )
+                    }
+                }
+                if (source.id in disabledSources) {
+                    item {
+                        Text(
+                            "Sumber ini nonaktif. Aktifkan saklar di atas " +
+                                "untuk mencari dan menjelajah.",
+                            color = ZenMuted,
+                            fontSize = 13.sp,
+                        )
+                    }
+                }
+                item {
+                    OutlinedTextField(
+                        value = onlineQuery,
+                        onValueChange = { onlineQuery = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        placeholder = { Text("Cari judul di ${source.name}…") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(16.dp),
+                    )
+                }
+                item {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Button(
+                            onClick = { runOnline("cari", onlineQuery) },
+                            enabled = !onlineLoading &&
+                                source.id !in disabledSources,
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(
+                                horizontal = 8.dp,
+                                vertical = 8.dp,
+                            ),
+                        ) { Text("Cari", maxLines = 1, softWrap = false) }
+                        OutlinedButton(
+                            onClick = { runOnline("populer", "") },
+                            enabled = !onlineLoading &&
+                                source.id !in disabledSources,
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(
+                                horizontal = 8.dp,
+                                vertical = 8.dp,
+                            ),
+                        ) { Text("Populer", maxLines = 1, softWrap = false) }
+                        if (source.supportsLatest) {
+                            OutlinedButton(
+                                onClick = { runOnline("terbaru", "") },
+                                enabled = !onlineLoading &&
+                                    source.id !in disabledSources,
+                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(
+                                    horizontal = 8.dp,
+                                    vertical = 8.dp,
+                                ),
+                            ) { Text("Terbaru", maxLines = 1, softWrap = false) }
+                        }
+                    }
+                }
+                if (filterState.isNotEmpty()) {
+                    item {
+                        Column(Modifier.fillMaxWidth()) {
+                            TextButton(onClick = { showFilters = !showFilters }) {
+                                Text(if (showFilters) "Sembunyikan filter" else "Filter pencarian")
+                            }
+                            if (showFilters) {
+                                filterState.forEachIndexed { index, filter ->
+                                    when (filter.kind) {
+                                        UiFilter.Kind.HEADER -> Text(
+                                            filter.name,
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 13.sp,
+                                            modifier = Modifier.padding(top = 8.dp),
+                                        )
+                                        UiFilter.Kind.TEXT -> OutlinedTextField(
+                                            value = filter.text,
+                                            onValueChange = { value ->
+                                                filterState = filterState.mapIndexed { i, f ->
+                                                    if (i == index) f.copy(text = value) else f
+                                                }
+                                            },
+                                            modifier = Modifier.fillMaxWidth(),
+                                            placeholder = { Text(filter.name) },
+                                            singleLine = true,
+                                            shape = RoundedCornerShape(12.dp),
+                                        )
+                                        UiFilter.Kind.CHECKBOX -> Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text(filter.name, Modifier.weight(1f), fontSize = 13.sp)
+                                            Switch(
+                                                checked = filter.checked,
+                                                onCheckedChange = { value ->
+                                                    filterState = filterState.mapIndexed { i, f ->
+                                                        if (i == index) {
+                                                            f.copy(checked = value)
+                                                        } else {
+                                                            f
+                                                        }
+                                                    }
+                                                },
+                                            )
+                                        }
+                                        UiFilter.Kind.SELECT -> Column {
+                                            Text(filter.name, fontSize = 13.sp, color = ZenMuted)
+                                            LazyRow(
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                items(filter.values) { value ->
+                                                    val valueIndex = filter.values.indexOf(value)
+                                                    FilterChip(
+                                                        selected = filter.selectedIndex == valueIndex,
+                                                        onClick = {
+                                                            filterState = filterState
+                                                                .mapIndexed { i, f ->
+                                                                    if (i == index) {
+                                                                        f.copy(
+                                                                            selectedIndex = valueIndex,
+                                                                        )
+                                                                    } else {
+                                                                        f
+                                                                    }
+                                                                }
+                                                        },
+                                                        label = { Text(value, fontSize = 12.sp) },
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        UiFilter.Kind.TRI_STATE -> Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text(filter.name, Modifier.weight(1f), fontSize = 13.sp)
+                                            listOf("Abaikan", "Ya", "Tidak")
+                                                .forEachIndexed { stateIndex, label ->
+                                                    FilterChip(
+                                                        selected = filter.triState == stateIndex,
+                                                        onClick = {
+                                                            filterState = filterState
+                                                                .mapIndexed { i, f ->
+                                                                    if (i == index) {
+                                                                        f.copy(triState = stateIndex)
+                                                                    } else {
+                                                                        f
+                                                                    }
+                                                                }
+                                                        },
+                                                        label = { Text(label, fontSize = 11.sp) },
+                                                    )
+                                                    Spacer(Modifier.width(4.dp))
+                                                }
+                                        }
+                                    }
                                 }
-                            },
-                        ) {
-                            PinIcon(
-                                pinned = pinned,
-                                contentDescription = if (pinned) {
-                                    "Lepas sematan ${source.name}"
-                                } else {
-                                    "Sematkan ${source.name}"
-                                },
+                            }
+                        }
+                    }
+                }
+                if (onlineLoading) {
+                    item {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(
+                                color = ZenAmber,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                "Menghubungi ${source.name}…",
+                                color = ZenMuted,
+                                fontSize = 13.sp,
                             )
                         }
                     }
                 }
-            }
-            selectedSource?.let { source ->
+                if (onlineError != null) {
+                    item {
+                        Column {
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                onlineError ?: "",
+                                color = Color(0xFFFF9D8A),
+                                fontSize = 13.sp,
+                            )
+                            if (!onlineErrorDetail.isNullOrBlank()) {
+                                Text(
+                                    onlineErrorDetail ?: "",
+                                    color = ZenMuted,
+                                    fontSize = 11.sp,
+                                )
+                            }
+                            TextButton(
+                                onClick = { runOnline(onlineMode, onlineQuery) },
+                            ) { Text("Coba lagi") }
+                        }
+                    }
+                }
+                if (onlineResults.isNotEmpty()) {
+                    item {
+                        Text(
+                            "Hasil online (${onlineResults.size})",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 16.sp,
+                        )
+                    }
+                    items(onlineResults, key = { it.id }) { comic ->
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clickable { onOpenComic(comic.id) },
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            ComicCover(
+                                comic,
+                                Modifier
+                                    .width(54.dp)
+                                    .aspectRatio(0.68f),
+                            )
+                            Spacer(Modifier.width(14.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    comic.title,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    "${comic.author} · ${comic.genre}",
+                                    color = ZenMuted,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    "Online" +
+                                        (comic.status?.let { " · $it" } ?: "") +
+                                        if (comic.id in favorites) " · favorit" else "",
+                                    color = ZenMuted,
+                                    fontSize = 12.sp,
+                                )
+                            }
+                            Icon(
+                                Icons.Filled.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = ZenMuted,
+                            )
+                        }
+                    }
+                } else if (!onlineLoading && onlineError == null) {
+                    item {
+                        EmptyState(
+                            "Belum ada hasil. Ketuk Populer/Terbaru, atau " +
+                                "cari judul di sumber ini.",
+                        )
+                    }
+                }
+            } else {
+                // Daftar sumber berkelompok seperti Mihon: Disematkan,
+                // Terakhir digunakan, Semua, Indonesia, bahasa lain, Lainnya.
+                val sourceGroups = groupBrowseSources(
+                    sourcesList, appState.pinnedSources, appState.recentSources,
+                )
+                sourceGroups.forEach { (groupLabel, groupSources) ->
+                    item(key = "source-header-$groupLabel") {
+                        Text(
+                            groupLabel,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp,
+                            color = ZenAmber,
+                        )
+                    }
+                    items(
+                        groupSources,
+                        key = { "source-$groupLabel-" + it.id },
+                    ) { source ->
+                        val pinned = source.id in appState.pinnedSources
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clickable { openSource(source, "populer") }
+                                .padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            val adapter = source as? ExtensionSourceAdapter
+                            if (adapter != null) {
+                                InstalledPackageIcon(adapter.pkgName, source.name)
+                            } else {
+                                Box(
+                                    Modifier
+                                        .size(48.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(ZenSurface),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        source.name.take(1).uppercase(),
+                                        color = ZenMuted,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.width(14.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    source.name,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    shortLanguageLabel(source.language) +
+                                        if (source.id in disabledSources) {
+                                            " · nonaktif"
+                                        } else {
+                                            ""
+                                        },
+                                    color = ZenMuted,
+                                    fontSize = 12.sp,
+                                )
+                            }
+                            TextButton(
+                                onClick = {
+                                    openSource(
+                                        source,
+                                        if (source.supportsLatest) {
+                                            "terbaru"
+                                        } else {
+                                            "populer"
+                                        },
+                                    )
+                                },
+                                contentPadding = PaddingValues(
+                                    horizontal = 8.dp,
+                                    vertical = 8.dp,
+                                ),
+                            ) { Text("Terbaru", maxLines = 1, softWrap = false) }
+                            IconButton(
+                                onClick = {
+                                    onUpdateState { state ->
+                                        state.copy(
+                                            pinnedSources = togglePinnedSource(
+                                                state.pinnedSources, source.id,
+                                            ),
+                                        )
+                                    }
+                                },
+                            ) {
+                                PinIcon(
+                                    pinned = pinned,
+                                    contentDescription = if (pinned) {
+                                        "Lepas sematan ${source.name}"
+                                    } else {
+                                        "Sematkan ${source.name}"
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
                 item {
+                    Text("Sumber lokal", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                }
+                item {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(containerColor = ZenSurface),
+                    ) {
+                        Column(Modifier.padding(16.dp)) {
+                            Text(
+                                "Baca komik dari penyimpanan perangkat",
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                "Tambahkan folder perpustakaan atau file CBZ/ZIP. " +
+                                    "ZenRead hanya membaca file yang Master pilih " +
+                                    "(izin persisten per folder/file), tanpa izin " +
+                                    "penyimpanan luas.",
+                                color = ZenMuted,
+                                fontSize = 13.sp,
+                            )
+                            Spacer(Modifier.height(12.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Button(onClick = onAddFolder, modifier = Modifier.weight(1f)) {
+                                    Icon(Icons.Filled.Add, contentDescription = null)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Tambah folder", maxLines = 1, softWrap = false)
+                                }
+                                OutlinedButton(
+                                    onClick = onAddArchive,
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Icon(Icons.Filled.Add, contentDescription = null)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Tambah CBZ", maxLines = 1, softWrap = false)
+                                }
+                            }
+                            if (scanning) {
+                                Spacer(Modifier.height(10.dp))
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    CircularProgressIndicator(
+                                        color = ZenAmber,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Memindai file lokal…", color = ZenMuted, fontSize = 13.sp)
+                                }
+                            }
+                            if (notice != null) {
+                                Spacer(Modifier.height(8.dp))
+                                Text(notice, color = ZenAmber, fontSize = 13.sp)
+                            }
+                        }
+                    }
+                }
+                if (sources.isEmpty()) {
+                    item {
+                        Text(
+                            "Belum ada sumber lokal. Tambahkan folder/CBZ di " +
+                                "atas, atau buka sumber online/ekstensi dari " +
+                                "daftar sumber untuk mulai membaca.",
+                            color = ZenMuted,
+                            fontSize = 13.sp,
+                        )
+                    }
+                }
+                items(sources, key = { it.uri }) { source ->
+                    val error = sourceErrors[source.uri]
+                    val titleCount = comics.count { comic ->
+                        comic.id.contains(source.uri) ||
+                            comic.localChapters.any { it.key.contains(source.uri) }
+                    }
                     Card(
                         modifier = Modifier.fillMaxWidth(),
                         colors = CardDefaults.cardColors(containerColor = ZenSurface),
@@ -1285,179 +1693,102 @@ private fun BrowseScreen(
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
                                     Text(
-                                        "${source.name} (${source.language})",
+                                        source.name,
                                         fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
-                                    Text(source.description, color = ZenMuted, fontSize = 12.sp)
-                                }
-                                Switch(
-                                    checked = source.id !in disabledSources,
-                                    onCheckedChange = { onToggleSource(source.id, it) },
-                                )
-                            }
-                            Spacer(Modifier.height(10.dp))
-                            OutlinedTextField(
-                                value = onlineQuery,
-                                onValueChange = { onlineQuery = it },
-                                modifier = Modifier.fillMaxWidth(),
-                                placeholder = { Text("Cari judul di ${source.name}…") },
-                                singleLine = true,
-                                shape = RoundedCornerShape(16.dp),
-                            )
-                            Spacer(Modifier.height(10.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Button(
-                                    onClick = { runOnline("cari", onlineQuery) },
-                                    enabled = !onlineLoading,
-                                    modifier = Modifier.weight(1f),
-                                ) { Text("Cari") }
-                                OutlinedButton(
-                                    onClick = { runOnline("populer", "") },
-                                    enabled = !onlineLoading,
-                                    modifier = Modifier.weight(1f),
-                                ) { Text("Populer") }
-                                if (source.supportsLatest) {
-                                    OutlinedButton(
-                                        onClick = { runOnline("terbaru", "") },
-                                        enabled = !onlineLoading,
-                                        modifier = Modifier.weight(1f),
-                                    ) { Text("Terbaru") }
-                                }
-                            }
-                            if (filterState.isNotEmpty()) {
-                                TextButton(onClick = { showFilters = !showFilters }) {
-                                    Text(if (showFilters) "Sembunyikan filter" else "Filter pencarian")
-                                }
-                                if (showFilters) {
-                                    filterState.forEachIndexed { index, filter ->
-                                        when (filter.kind) {
-                                            UiFilter.Kind.HEADER -> Text(
-                                                filter.name,
-                                                fontWeight = FontWeight.SemiBold,
-                                                fontSize = 13.sp,
-                                                modifier = Modifier.padding(top = 8.dp),
-                                            )
-                                            UiFilter.Kind.TEXT -> OutlinedTextField(
-                                                value = filter.text,
-                                                onValueChange = { value ->
-                                                    filterState = filterState.mapIndexed { i, f ->
-                                                        if (i == index) f.copy(text = value) else f
-                                                    }
-                                                },
-                                                modifier = Modifier.fillMaxWidth(),
-                                                placeholder = { Text(filter.name) },
-                                                singleLine = true,
-                                                shape = RoundedCornerShape(12.dp),
-                                            )
-                                            UiFilter.Kind.CHECKBOX -> Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                            ) {
-                                                Text(filter.name, Modifier.weight(1f), fontSize = 13.sp)
-                                                Switch(
-                                                    checked = filter.checked,
-                                                    onCheckedChange = { value ->
-                                                        filterState = filterState.mapIndexed { i, f ->
-                                                            if (i == index) {
-                                                                f.copy(checked = value)
-                                                            } else {
-                                                                f
-                                                            }
-                                                        }
-                                                    },
-                                                )
-                                            }
-                                            UiFilter.Kind.SELECT -> Column {
-                                                Text(filter.name, fontSize = 13.sp, color = ZenMuted)
-                                                LazyRow(
-                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                ) {
-                                                    items(filter.values) { value ->
-                                                        val valueIndex = filter.values.indexOf(value)
-                                                        FilterChip(
-                                                            selected = filter.selectedIndex == valueIndex,
-                                                            onClick = {
-                                                                filterState = filterState
-                                                                    .mapIndexed { i, f ->
-                                                                        if (i == index) {
-                                                                            f.copy(
-                                                                                selectedIndex = valueIndex,
-                                                                            )
-                                                                        } else {
-                                                                            f
-                                                                        }
-                                                                    }
-                                                            },
-                                                            label = { Text(value, fontSize = 12.sp) },
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                            UiFilter.Kind.TRI_STATE -> Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                            ) {
-                                                Text(filter.name, Modifier.weight(1f), fontSize = 13.sp)
-                                                listOf("Abaikan", "Ya", "Tidak")
-                                                    .forEachIndexed { stateIndex, label ->
-                                                        FilterChip(
-                                                            selected = filter.triState == stateIndex,
-                                                            onClick = {
-                                                                filterState = filterState
-                                                                    .mapIndexed { i, f ->
-                                                                        if (i == index) {
-                                                                            f.copy(triState = stateIndex)
-                                                                        } else {
-                                                                            f
-                                                                        }
-                                                                    }
-                                                            },
-                                                            label = { Text(label, fontSize = 11.sp) },
-                                                        )
-                                                        Spacer(Modifier.width(4.dp))
-                                                    }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            if (onlineLoading) {
-                                Spacer(Modifier.height(10.dp))
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    CircularProgressIndicator(
-                                        color = ZenAmber,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                    Spacer(Modifier.width(8.dp))
                                     Text(
-                                        "Menghubungi ${source.name}…",
+                                        (if (source.kind == SourceKind.FOLDER) {
+                                            "Folder"
+                                        } else {
+                                            "File CBZ/ZIP"
+                                        }) + " · $titleCount judul",
                                         color = ZenMuted,
-                                        fontSize = 13.sp,
+                                        fontSize = 12.sp,
+                                    )
+                                }
+                                IconButton(onClick = { onRescan(source) }) {
+                                    Icon(
+                                        Icons.Filled.Refresh,
+                                        contentDescription = "Pindai ulang ${source.name}",
+                                        tint = ZenAmber,
+                                    )
+                                }
+                                IconButton(onClick = { onRemoveSource(source) }) {
+                                    Icon(
+                                        Icons.Filled.Delete,
+                                        contentDescription = "Hapus sumber ${source.name}",
+                                        tint = ZenMuted,
                                     )
                                 }
                             }
-                            if (onlineError != null) {
-                                Spacer(Modifier.height(8.dp))
-                                Text(
-                                    onlineError ?: "",
-                                    color = Color(0xFFFF9D8A),
-                                    fontSize = 13.sp,
-                                )
-                                TextButton(
-                                    onClick = { runOnline(onlineMode, onlineQuery) },
-                                ) { Text("Coba lagi") }
+                            if (error != null) {
+                                Spacer(Modifier.height(6.dp))
+                                Text(error, color = Color(0xFFFF9D8A), fontSize = 13.sp)
                             }
                         }
                     }
                 }
-            }
-            if (onlineResults.isNotEmpty()) {
+                item {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(
+                            containerColor = ZenSurface.copy(alpha = 0.55f),
+                        ),
+                    ) {
+                        Column(Modifier.padding(16.dp)) {
+                            Text("Struktur folder yang dikenali", fontWeight = FontWeight.SemiBold)
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                "Folder yang dipilih berisi satu folder per judul. " +
+                                    "Di dalam folder judul: subfolder = chapter, " +
+                                    "file .cbz/.zip = chapter, dan gambar langsung " +
+                                    "(jpg/png/webp/gif) digabung jadi satu chapter. " +
+                                    "Urutan chapter dan halaman otomatis natural " +
+                                    "(2 sebelum 10). Contoh:\n\n" +
+                                    "Komik/\n" +
+                                    "  Judul Komik A/\n" +
+                                    "    Chapter 1/  001.jpg, 002.jpg…\n" +
+                                    "    Chapter 2.cbz\n" +
+                                    "  Judul Komik B/\n" +
+                                    "    001.jpg, 002.jpg…",
+                                color = ZenMuted,
+                                fontSize = 13.sp,
+                            )
+                        }
+                    }
+                }
                 item {
                     Text(
-                        "Hasil online (${onlineResults.size})",
+                        "Katalog lokal & tersimpan (${catalogFiltered.size})",
                         fontWeight = FontWeight.Bold,
                         fontSize = 16.sp,
                     )
                 }
-                items(onlineResults, key = { it.id }) { comic ->
+                item {
+                    SearchField(
+                        query,
+                        { query = it },
+                        "Cari judul lokal…",
+                        contentPadding = PaddingValues(vertical = 4.dp),
+                    )
+                }
+                if (catalogFiltered.isEmpty()) {
+                    item {
+                        EmptyState(
+                            if (query.isBlank()) {
+                                "Belum ada judul lokal atau tersimpan. " +
+                                    "Tambahkan sumber lokal di atas, atau " +
+                                    "buka sumber online untuk mencari judul."
+                            } else {
+                                "Tidak ada judul lokal/tersimpan yang " +
+                                    "cocok dengan pencarian itu."
+                            },
+                        )
+                    }
+                }
+                items(catalogFiltered, key = { it.id }) { comic ->
                     Row(
                         Modifier
                             .fillMaxWidth()
@@ -1472,22 +1803,20 @@ private fun BrowseScreen(
                         )
                         Spacer(Modifier.width(14.dp))
                         Column(Modifier.weight(1f)) {
+                            Text(comic.title, fontWeight = FontWeight.SemiBold)
                             Text(
-                                comic.title,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                "${comic.author} · ${comic.genre}",
+                                "${comic.author} · ${comic.genre} · " +
+                                    when (comic.kind) {
+                                    ComicKind.LOCAL -> "Lokal"
+                                    ComicKind.ONLINE -> "Online"
+                                    ComicKind.IMPORTED -> "Impor Mihon"
+                                },
                                 color = ZenMuted,
                                 fontSize = 12.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                "Online" +
-                                    (comic.status?.let { " · $it" } ?: "") +
+                                (if (comic.rating > 0.0) "★ ${comic.rating} · " else "") +
+                                    "${comic.chapterCount} chapter" +
                                     if (comic.id in favorites) " · favorit" else "",
                                 color = ZenMuted,
                                 fontSize = 12.sp,
@@ -1499,204 +1828,6 @@ private fun BrowseScreen(
                             tint = ZenMuted,
                         )
                     }
-                }
-            }
-            item {
-                Text("Sumber lokal", fontWeight = FontWeight.Bold, fontSize = 16.sp)
-            }
-            item {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = ZenSurface),
-                ) {
-                    Column(Modifier.padding(16.dp)) {
-                        Text(
-                            "Baca komik dari penyimpanan perangkat",
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            "Tambahkan folder perpustakaan atau file CBZ/ZIP. " +
-                                "ZenRead hanya membaca file yang Master pilih " +
-                                "(izin persisten per folder/file), tanpa izin " +
-                                "penyimpanan luas.",
-                            color = ZenMuted,
-                            fontSize = 13.sp,
-                        )
-                        Spacer(Modifier.height(12.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Button(onClick = onAddFolder, modifier = Modifier.weight(1f)) {
-                                Icon(Icons.Filled.Add, contentDescription = null)
-                                Spacer(Modifier.width(6.dp))
-                                Text("Tambah folder")
-                            }
-                            OutlinedButton(
-                                onClick = onAddArchive,
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Icon(Icons.Filled.Add, contentDescription = null)
-                                Spacer(Modifier.width(6.dp))
-                                Text("Tambah CBZ")
-                            }
-                        }
-                        if (scanning) {
-                            Spacer(Modifier.height(10.dp))
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                CircularProgressIndicator(
-                                    color = ZenAmber,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text("Memindai file lokal…", color = ZenMuted, fontSize = 13.sp)
-                            }
-                        }
-                        if (notice != null) {
-                            Spacer(Modifier.height(8.dp))
-                            Text(notice, color = ZenAmber, fontSize = 13.sp)
-                        }
-                    }
-                }
-            }
-            if (sources.isEmpty()) {
-                item {
-                    Text(
-                        "Belum ada sumber lokal. Komik contoh di bawah tetap bisa " +
-                            "dibaca sambil menunggu file asli Master ditambahkan.",
-                        color = ZenMuted,
-                        fontSize = 13.sp,
-                    )
-                }
-            }
-            items(sources, key = { it.uri }) { source ->
-                val error = sourceErrors[source.uri]
-                val titleCount = comics.count { comic ->
-                    !comic.isSample && (comic.id.contains(source.uri) ||
-                        comic.localChapters.any { it.key.contains(source.uri) })
-                }
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = ZenSurface),
-                ) {
-                    Column(Modifier.padding(16.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    source.name,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    (if (source.kind == SourceKind.FOLDER) {
-                                        "Folder"
-                                    } else {
-                                        "File CBZ/ZIP"
-                                    }) + " · $titleCount judul",
-                                    color = ZenMuted,
-                                    fontSize = 12.sp,
-                                )
-                            }
-                            IconButton(onClick = { onRescan(source) }) {
-                                Icon(
-                                    Icons.Filled.Refresh,
-                                    contentDescription = "Pindai ulang ${source.name}",
-                                    tint = ZenAmber,
-                                )
-                            }
-                            IconButton(onClick = { onRemoveSource(source) }) {
-                                Icon(
-                                    Icons.Filled.Delete,
-                                    contentDescription = "Hapus sumber ${source.name}",
-                                    tint = ZenMuted,
-                                )
-                            }
-                        }
-                        if (error != null) {
-                            Spacer(Modifier.height(6.dp))
-                            Text(error, color = Color(0xFFFF9D8A), fontSize = 13.sp)
-                        }
-                    }
-                }
-            }
-            item {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(
-                        containerColor = ZenSurface.copy(alpha = 0.55f),
-                    ),
-                ) {
-                    Column(Modifier.padding(16.dp)) {
-                        Text("Struktur folder yang dikenali", fontWeight = FontWeight.SemiBold)
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            "Folder yang dipilih berisi satu folder per judul. " +
-                                "Di dalam folder judul: subfolder = chapter, " +
-                                "file .cbz/.zip = chapter, dan gambar langsung " +
-                                "(jpg/png/webp/gif) digabung jadi satu chapter. " +
-                                "Urutan chapter dan halaman otomatis natural " +
-                                "(2 sebelum 10). Contoh:\n\n" +
-                                "Komik/\n" +
-                                "  Pedang Fajar/\n" +
-                                "    Chapter 1/  001.jpg, 002.jpg…\n" +
-                                "    Chapter 2.cbz\n" +
-                                "  Kota Awan/\n" +
-                                "    001.jpg, 002.jpg…",
-                            color = ZenMuted,
-                            fontSize = 13.sp,
-                        )
-                    }
-                }
-            }
-            item {
-                Text(
-                    "Katalog (${filtered.size})",
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 16.sp,
-                )
-            }
-            if (filtered.isEmpty()) {
-                item { EmptyState("Katalog tidak menemukan judul itu.") }
-            }
-            items(filtered, key = { it.id }) { comic ->
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .clickable { onOpenComic(comic.id) },
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    ComicCover(
-                        comic,
-                        Modifier
-                            .width(54.dp)
-                            .aspectRatio(0.68f),
-                    )
-                    Spacer(Modifier.width(14.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(comic.title, fontWeight = FontWeight.SemiBold)
-                        Text(
-                            "${comic.author} · ${comic.genre} · " +
-                                when (comic.kind) {
-                                ComicKind.SAMPLE -> "Contoh"
-                                ComicKind.LOCAL -> "Lokal"
-                                ComicKind.ONLINE -> "Online"
-                                ComicKind.IMPORTED -> "Impor Mihon"
-                            },
-                            color = ZenMuted,
-                            fontSize = 12.sp,
-                        )
-                        Text(
-                            (if (comic.isSample) "★ ${comic.rating} · " else "") +
-                                "${comic.chapterCount} chapter" +
-                                if (comic.id in favorites) " · favorit" else "",
-                            color = ZenMuted,
-                            fontSize = 12.sp,
-                        )
-                    }
-                    Icon(
-                        Icons.Filled.KeyboardArrowRight,
-                        contentDescription = null,
-                        tint = ZenMuted,
-                    )
                 }
             }
         }
@@ -1754,13 +1885,7 @@ private fun HistoryScreen(
                             Column(Modifier.weight(1f)) {
                                 Text(comic.title, fontWeight = FontWeight.SemiBold)
                                 Text(
-                                    chapter?.let {
-                                        if (comic.isSample) {
-                                            "Chapter ${it.number} · ${it.title}"
-                                        } else {
-                                            it.title
-                                        }
-                                    } ?: "",
+                                    chapter?.title ?: "",
                                     color = ZenMuted,
                                     fontSize = 12.sp,
                                 )
@@ -1853,14 +1978,13 @@ private fun DetailScreen(
                         Text(
                             "${comic.genre} · ${comic.chapterCount} chapter · " +
                                 when (comic.kind) {
-                                ComicKind.SAMPLE -> "Contoh"
                                 ComicKind.LOCAL -> "Lokal"
                                 ComicKind.ONLINE -> "Online"
                                 ComicKind.IMPORTED -> "Impor Mihon"
                             },
                             color = ZenMuted,
                         )
-                        if (comic.isSample) {
+                        if (comic.rating > 0.0) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(
                                     Icons.Filled.Star,
@@ -2014,17 +2138,12 @@ private fun DetailScreen(
                 ) {
                     Column(Modifier.weight(1f)) {
                         Text(
-                            if (comic.isSample) {
-                                "Chapter ${chapter.number}"
-                            } else {
-                                chapter.title
-                            },
+                            chapter.title,
                             fontWeight = FontWeight.SemiBold,
                             color = if (isRead) ZenMuted else ZenOnBackground,
                         )
                         Text(
-                            (if (comic.isSample) chapter.title + " · " else "") +
-                                if (chapter.pageCount > 0) {
+                            if (chapter.pageCount > 0) {
                                     "${chapter.pageCount} halaman"
                                 } else {
                                     "halaman dari sumber"
@@ -2091,11 +2210,9 @@ private fun DetailScreen(
     }
 }
 
-/** Satu halaman contoh yang digambar Compose: panel-panel + nomor halaman. */
+/** Pesan halaman tidak tersedia (sumber tidak memberi gambar posisi ini). */
 @Composable
-internal fun ReaderPage(
-    comic: Comic,
-    chapter: Chapter,
+internal fun UnavailablePage(
     page: Int,
     modifier: Modifier = Modifier
         .fillMaxWidth()
@@ -2107,14 +2224,7 @@ internal fun ReaderPage(
     Box(
         modifier
             .clip(RoundedCornerShape(8.dp))
-            .background(
-                Brush.verticalGradient(
-                    listOf(
-                        comic.coverTop.copy(alpha = 0.85f),
-                        comic.coverBottom,
-                    ),
-                ),
-            )
+            .background(ZenSurface)
             .then(
                 if (onTap != null) {
                     Modifier.clickable(
@@ -2124,80 +2234,24 @@ internal fun ReaderPage(
                 } else {
                     Modifier
                 },
-            ),
+            )
+            .padding(24.dp),
+        contentAlignment = Alignment.Center,
     ) {
-        Canvas(Modifier.fillMaxSize()) {
-            val w = size.width
-            val h = size.height
-            val panel = Color.White.copy(alpha = 0.10f)
-            val stroke = comic.accent.copy(alpha = 0.55f)
-            // Tiga panel komik bertumpuk dengan proporsi bergeser per halaman.
-            val shift = (page % 3) * 0.06f
-            val panels = listOf(
-                Triple(0.06f, 0.05f + shift, 0.88f to 0.30f),
-                Triple(0.06f, 0.40f, (0.52f + shift) to 0.26f),
-                Triple(0.62f - shift, 0.40f, (0.32f + shift) to 0.26f),
-                Triple(0.06f, 0.71f, 0.88f to 0.20f),
-            )
-            panels.forEach { (x, y, wh) ->
-                drawRect(
-                    color = panel,
-                    topLeft = Offset(w * x, h * y),
-                    size = Size(w * wh.first, h * wh.second),
-                )
-                drawRect(
-                    color = stroke,
-                    topLeft = Offset(w * x, h * y),
-                    size = Size(w * wh.first, h * wh.second),
-                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.5f),
-                )
-            }
-            drawCircle(
-                color = comic.accent.copy(alpha = 0.35f),
-                radius = size.minDimension * 0.13f,
-                center = Offset(w * (0.30f + shift), h * 0.20f),
-            )
-        }
-        Column(
-            Modifier
-                .fillMaxSize()
-                .padding(18.dp),
-            verticalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    comic.title,
-                    color = Color.White.copy(alpha = 0.85f),
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-                Text(
-                    "Ch. ${chapter.number}",
-                    color = comic.accent,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-            }
-            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    "$page",
-                    color = Color.White,
-                    fontSize = 64.sp,
-                    fontWeight = FontWeight.Black,
-                )
-                Text(
-                    "Halaman contoh",
-                    color = Color.White.copy(alpha = 0.75f),
-                    fontSize = 12.sp,
-                )
-            }
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
-                "Panel contoh — tambahkan folder/CBZ lokal dari tab Jelajah untuk konten asli.",
-                color = Color.White.copy(alpha = 0.65f),
-                fontSize = 11.sp,
+                "Halaman $page tidak tersedia",
+                color = ZenOnBackground,
+                fontWeight = FontWeight.Bold,
+                fontSize = 16.sp,
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "Sumber tidak memberi gambar untuk halaman ini. " +
+                    "Coba chapter lain, atau pindai ulang sumbernya " +
+                    "dari tab Jelajah.",
+                color = ZenMuted,
+                fontSize = 13.sp,
             )
         }
     }

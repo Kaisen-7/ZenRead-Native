@@ -13,7 +13,16 @@ import okhttp3.Request
 /** User-Agent jelas untuk semua permintaan jaringan ZenRead. */
 const val ZENREAD_USER_AGENT = "ZenRead/1.0 (Android; pembaca manga pribadi)"
 
-class NetworkException(message: String, val statusCode: Int = -1) : Exception(message)
+/**
+ * [message] adalah pesan utama Bahasa Indonesia yang ramah untuk pengguna;
+ * [detail] menyimpan rincian teknis terpisah (kelas + pesan asli) untuk
+ * ditampilkan kecil di UI, bukan dicampur ke pesan utama.
+ */
+class NetworkException(
+    message: String,
+    val statusCode: Int = -1,
+    val detail: String? = null,
+) : Exception(message)
 
 /**
  * Klien HTTP sederhana di atas HttpURLConnection (tanpa library tambahan).

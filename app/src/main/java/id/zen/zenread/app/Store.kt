@@ -52,7 +52,6 @@ data class SavedComic(
             coverTop = palette.first,
             coverBottom = palette.second,
             accent = Color(0xFFF5B544),
-            isSample = false,
             coverPage = coverUrl?.let { PageRef.Remote(it, coverHeaders) },
             localChapters = chapters.mapIndexed { index, ch ->
                 Chapter(
@@ -249,7 +248,9 @@ data class AppState(
             val savedJson = obj.optJSONArray("savedComics") ?: JSONArray()
             val linksJson = obj.optJSONArray("anilistLinks") ?: JSONArray()
             val knownJson = obj.optJSONObject("knownLatestChapter") ?: JSONObject()
-            return AppState(
+            // Data lama/backup lama: entri komik contoh yang sudah
+            // dihapus tidak boleh hidup lagi lewat state tersimpan.
+            return cleanLegacySampleState(AppState(
                 categories = (0 until categoriesJson.length()).map { i ->
                     val c = categoriesJson.getJSONObject(i)
                     Category(c.getString("id"), c.optString("name", ""))
@@ -289,10 +290,24 @@ data class AppState(
                         )
                     }.filter { it.url.isNotBlank() }
                 } ?: listOf(ExtensionRepo.KEIYOUSHI),
-            )
+            ))
         }
     }
 }
+
+/**
+ * Buang semua rujukan ke komik contoh lama dari state: penugasan
+ * kategori, judul tersimpan, tautan AniList, chapter terbaru yang
+ * diketahui, dan badge chapter baru.
+ */
+fun cleanLegacySampleState(state: AppState): AppState = state.copy(
+    assignments = state.assignments.filterKeys { !isLegacySampleComicId(it) },
+    savedComics = state.savedComics.filterNot { isLegacySampleComicId(it.id) },
+    anilistLinks = state.anilistLinks.filterKeys { !isLegacySampleComicId(it) },
+    knownLatestChapter = state.knownLatestChapter
+        .filterKeys { !isLegacySampleComicId(it) },
+    newChapterBadges = withoutLegacySampleComicIds(state.newChapterBadges),
+)
 
 fun JSONObject.optStringOrNull(key: String): String? =
     if (isNull(key)) null else optString(key).ifBlank { null }
@@ -307,7 +322,7 @@ fun mergeStates(current: AppState, incoming: AppState): AppState {
                 (incoming.assignments[comicId] ?: emptySet())
         }
     val saved = (incoming.savedComics + current.savedComics).distinctBy { it.id }
-    return current.copy(
+    return cleanLegacySampleState(current.copy(
         categories = categories,
         assignments = assignments,
         savedComics = saved,
@@ -320,7 +335,7 @@ fun mergeStates(current: AppState, incoming: AppState): AppState {
         pinnedSources = current.pinnedSources + incoming.pinnedSources,
         recentSources = (current.recentSources + incoming.recentSources)
             .distinct().take(5),
-    )
+    ))
 }
 
 // ---- Logika kategori (murni, teruji unit test) ----

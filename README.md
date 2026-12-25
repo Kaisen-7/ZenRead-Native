@@ -5,7 +5,7 @@ Jetpack Compose (Material 3). Ini proyek terpisah dari fork Mihon
 (`Kaisen-7/ZenRead`); paket aplikasinya `id.zen.zenread.native` supaya bisa
 terpasang berdampingan dengan APK fork (`id.zen.zenread`) maupun Mihon asli.
 
-- minSdk 26, targetSdk/compileSdk 35, versi **1.1.0** (versionCode 11)
+- minSdk 26, targetSdk/compileSdk 35, versi **1.1.2** (versionCode 13)
 - Single activity, navigasi state sendiri (tanpa library navigation)
 - Dependensi: AndroidX Core, Activity Compose, Compose BOM + Material 3,
   kotlinx-coroutines. Sejak v1.1 ditambah pustaka yang diharapkan ekstensi
@@ -23,6 +23,24 @@ terpasang berdampingan dengan APK fork (`id.zen.zenread`) maupun Mihon asli.
   penyimpanan luas.
 - Lisensi: MIT (lihat `LICENSE`); lapisan kompatibilitas ekstensi
   diadaptasi dari Mihon berlisensi Apache 2.0 (lihat `NOTICE.md`).
+
+## Fitur v1.1.2 — Cloudflare + bersih-bersih
+
+- **CloudflareInterceptor** kini terpasang di klien HTTP bawaan yang
+  dipakai ekstensi (ekstensi Keiyoushi memeriksanya; tanpa ini sumber
+  seperti Shinigami gagal dibuka). Bila situs menjawab tantangan
+  Cloudflare, ZenRead menyelesaikannya lewat WebView tersembunyi,
+  menyimpan cookie `cf_clearance`, lalu mengulangi permintaan sekali.
+  Tantangan interaktif yang butuh klik manusia tetap tidak bisa
+  diselesaikan otomatis; pesan kesalahannya kini ramah Bahasa
+  Indonesia dengan rincian teknis kecil di bawahnya.
+- **Komik contoh fiktif dihapus** sepenuhnya. Perpustakaan dan Jelajah
+  hanya berisi judul lokal, online, ekstensi, dan impor. Data lama
+  yang menunjuk judul contoh (favorit, riwayat, posisi, kategori)
+  dibersihkan otomatis, termasuk dari backup lama.
+- Panel sumber terpilih dirapikan: layar tersendiri yang ringkas,
+  tombol Cari/Populer/Terbaru satu baris tanpa patah kata, pencarian
+  lokal hanya di katalog lokal.
 
 ## Fitur v1.1.1 — Jelajah seperti Mihon
 
@@ -48,7 +66,12 @@ terpasang berdampingan dengan APK fork (`id.zen.zenread`) maupun Mihon asli.
   **Terbaru** (atau Populer bila sumber tidak mendukung terbaru), dan
   ikon pin untuk menyematkan sumber ke atas. Pin dan terakhir
   digunakan tersimpan persisten dan ikut backup. Ketuk baris membuka
-  jelajah sumber (Cari/Populer/Terbaru/filter).
+  panel sumber tersendiri yang ringkas (nama sumber + tombol kembali
+  ke daftar sumber, Cari/Populer/Terbaru satu baris, filter, lalu
+  daftar hasil); daftar sumber tidak ikut tampil selama panel terbuka.
+  Di bawah daftar sumber ada bagian **Sumber lokal** dan **Katalog
+  lokal & tersimpan** (judul lokal + online/impor tersimpan) dengan
+  pencarian lokalnya sendiri.
 
 ## Fitur v1.1.0 — ekstensi Mihon/Tachiyomi + repo Keiyoushi
 
@@ -106,8 +129,9 @@ ekstensi apa pun secara bawaan/diam-diam.
 
 ### Batasan jujur v1.1
 
-- Belum ada bypass Cloudflare WebView seperti Mihon; situs yang
-  menantang Cloudflare bisa gagal dimuat di ekstensi tertentu.
+- Tantangan Cloudflare diselesaikan lewat WebView tersembunyi sejak
+  v1.1.2, tetapi tantangan interaktif (klik manusia/Turnstile) tetap
+  tidak bisa dilewati otomatis.
 - Layar pengaturan ekstensi belum ditampilkan (nilai bawaan dipakai).
 - Ekstensi yang membutuhkan pustaka induk di luar yang disediakan
   (mis. API internal Mihon yang lebih baru) bisa gagal dimuat; pesan
@@ -154,10 +178,10 @@ ekstensi apa pun secara bawaan/diam-diam.
 
 - Buat/ubah nama/hapus kategori di tab **Lainnya** (mis. Manhwa, Manga,
   Selesai). Hapus kategori tidak menghapus judul di dalamnya.
-- Tetapkan judul (lokal/online/contoh/impor) ke banyak kategori dari
+- Tetapkan judul (lokal/online/impor) ke banyak kategori dari
   halaman detail (**Atur kategori**).
 - Chip filter kategori tampil di Perpustakaan di samping chip bawaan
-  (Semua/Favorit/Lokal/Online/Impor Mihon/Contoh/genre).
+  (Semua/Favorit/Lokal/Online/Impor Mihon) dan kategori pengguna.
 
 ### Backup & restore
 
@@ -228,8 +252,8 @@ ekstensi apa pun secara bawaan/diam-diam.
 ## Fitur v0.1.0 — fondasi
 
 - Perpustakaan/Jelajah/Riwayat/Lainnya, pencarian, favorit, detail +
-  daftar chapter, reader vertikal, 8 komik contoh fiktif berlabel
-  "Contoh" dengan sampul yang digambar Compose.
+  daftar chapter, reader vertikal, dan sampul fallback berinisial
+  yang digambar Compose untuk judul tanpa sampul.
 
 ## Build
 

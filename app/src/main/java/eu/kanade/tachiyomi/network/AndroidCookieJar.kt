@@ -46,7 +46,8 @@ class AndroidCookieJar : CookieJar {
         }
 
         return cookies.split(";")
-            .map { it.substringBefore("=") }
+            // Cookie kedua dan seterusnya diawali spasi ("a=1; cf_clearance=x").
+            .map { it.substringBefore("=").trim() }
             .filterNames()
             .onEach { manager.setCookie(urlString, "$it=;Max-Age=$maxAge") }
             .count()

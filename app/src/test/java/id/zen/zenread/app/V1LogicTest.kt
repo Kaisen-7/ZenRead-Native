@@ -57,7 +57,9 @@ class V1LogicTest {
         )
         assertTrue(json.contains("\"format\": \"zenread-backup\""))
         val parsed = parseBackupJson(json)
-        assertEquals(setOf("online:mangadex:abc", "pedang-fajar"), parsed.favorites)
+        // Favorit komik contoh lama ("pedang-fajar") dibersihkan saat
+        // backup diekspor/diimpor, tidak hidup lagi.
+        assertEquals(setOf("online:mangadex:abc"), parsed.favorites)
         assertEquals(setOf("online:mangadex:abc|ch1"), parsed.readChapters)
         assertEquals(listOf("online:mangadex:abc|ch1"), parsed.history)
         assertEquals("HORIZONTAL_RTL", parsed.rawEntries["reader_mode"])

@@ -196,11 +196,7 @@ internal fun ReaderScreen(
                                     fontWeight = FontWeight.Bold,
                                 )
                                 Text(
-                                    if (comic.isSample) {
-                                        "Chapter ${chapter.number} · ${chapter.title}"
-                                    } else {
-                                        chapter.title
-                                    },
+                                    chapter.title,
                                     fontSize = 12.sp,
                                     color = ZenMuted,
                                     maxLines = 1,
@@ -352,11 +348,10 @@ internal fun ReaderScreen(
                     contentPadding = PaddingValues(vertical = 10.dp),
                 ) {
                     items(pageCount, key = { it }) { index ->
-                        val pageRef = chapter.pageRefs.getOrNull(index) ?: PageRef.Sample
-                        if (pageRef is PageRef.Sample) {
-                            ReaderPage(
-                                comic = comic,
-                                chapter = chapter,
+                        val pageRef = chapter.pageRefs.getOrNull(index)
+                            ?: PageRef.Unavailable
+                        if (pageRef is PageRef.Unavailable) {
+                            UnavailablePage(
                                 page = index + 1,
                                 onTap = { chromeVisible = !chromeVisible },
                             )
@@ -636,11 +631,10 @@ private fun ZoomableReaderPage(
                 },
             contentAlignment = Alignment.Center,
         ) {
-            val pageRef = chapter.pageRefs.getOrNull(pageIndex) ?: PageRef.Sample
-            if (pageRef is PageRef.Sample) {
-                ReaderPage(
-                    comic = comic,
-                    chapter = chapter,
+            val pageRef = chapter.pageRefs.getOrNull(pageIndex)
+                ?: PageRef.Unavailable
+            if (pageRef is PageRef.Unavailable) {
+                UnavailablePage(
                     page = pageIndex + 1,
                     modifier = Modifier
                         .fillMaxHeight()

@@ -34,7 +34,8 @@ fun buildBackupJson(
     exportedAt: String,
 ): String {
     val raw = JSONObject()
-    rawEntries.forEach { (key, value) ->
+    // Ekspor tidak pernah membawa data komik contoh lama.
+    cleanLegacySampleRawEntries(rawEntries).forEach { (key, value) ->
         // Kunci yang sudah punya field sendiri tidak diduplikasi.
         if (key in setOf("favorites", "read_chapters", "history", "app_state_v1")) {
             return@forEach
@@ -52,11 +53,14 @@ fun buildBackupJson(
         put("format", BACKUP_FORMAT)
         put("version", BACKUP_VERSION)
         put("exportedAt", exportedAt)
-        put("favorites", JSONArray(favorites.toList()))
-        put("readChapters", JSONArray(readChapters.toList()))
-        put("history", JSONArray(history))
+        put("favorites", JSONArray(withoutLegacySampleComicIds(favorites).toList()))
+        put(
+            "readChapters",
+            JSONArray(withoutLegacySampleChapterKeys(readChapters)),
+        )
+        put("history", JSONArray(withoutLegacySampleChapterKeys(history)))
         put("entries", raw)
-        put("state", state.toJson())
+        put("state", cleanLegacySampleState(state).toJson())
     }.toString(2)
 }
 
@@ -103,12 +107,14 @@ fun parseBackupJson(text: String): BackupData {
             throw IllegalArgumentException("Bagian data backup rusak dan tidak bisa dibaca.")
         }
     } ?: AppState()
+    // Backup lama yang masih berisi data komik contoh dibersihkan di
+    // sini, jadi impor (gabung maupun timpa) tidak menghidupkannya lagi.
     return BackupData(
-        favorites = stringSet("favorites"),
-        readChapters = stringSet("readChapters"),
-        history = stringList("history"),
-        rawEntries = raw,
-        state = state,
+        favorites = withoutLegacySampleComicIds(stringSet("favorites")),
+        readChapters = withoutLegacySampleChapterKeys(stringSet("readChapters")).toSet(),
+        history = withoutLegacySampleChapterKeys(stringList("history")),
+        rawEntries = cleanLegacySampleRawEntries(raw),
+        state = cleanLegacySampleState(state),
         exportedAt = root.optString("exportedAt", ""),
     )
 }

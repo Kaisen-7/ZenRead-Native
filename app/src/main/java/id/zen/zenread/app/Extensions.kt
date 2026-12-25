@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.compose.ui.graphics.Color
 import dalvik.system.PathClassLoader
+import eu.kanade.tachiyomi.network.HttpException
 import eu.kanade.tachiyomi.network.NetworkHelper
 import eu.kanade.tachiyomi.network.networkJson
 import eu.kanade.tachiyomi.source.ConfigurableSource
@@ -215,6 +216,79 @@ fun rootMessage(e: Throwable): String {
     return listOfNotNull(root.javaClass.simpleName, root.message).joinToString(": ")
 }
 
+/**
+ * Ubah kegagalan sumber ekstensi menjadi [NetworkException] berpesan utama
+ * Bahasa Indonesia yang ramah; rincian teknis (kelas + pesan asli) disimpan
+ * terpisah di [NetworkException.detail] untuk ditampilkan kecil di UI.
+ */
+internal fun friendlySourceError(sourceName: String, e: Throwable): NetworkException {
+    if (e is NetworkException) return e
+    val chain = generateSequence(e) { it.cause }.toList()
+    val root = chain.last()
+    val rootText = root.message.orEmpty()
+    val allText = chain.joinToString(" ") { it.message.orEmpty() }
+    val detail = rootMessage(e).take(300)
+
+    // Pesan CloudflareInterceptor sudah ramah dan spesifik (interaktif,
+    // WebView bermasalah, dst.) — pertahankan apa adanya.
+    if ("cloudflare" in rootText.lowercase() &&
+        ("belum berhasil diselesaikan" in rootText ||
+            "verifikasi cloudflare interaktif" in rootText ||
+            "thread utama" in rootText)
+    ) {
+        return NetworkException(rootText)
+    }
+    if ("cloudflare" in allText.lowercase()) {
+        return NetworkException(
+            "Sumber $sourceName terhalang tantangan Cloudflare yang belum " +
+                "berhasil diselesaikan. Coba lagi sebentar lagi.",
+            detail = detail,
+        )
+    }
+
+    val httpCode = chain.filterIsInstance<HttpException>().firstOrNull()?.code
+        ?: Regex("""HTTP(?: error)? (\d{3})""").find(allText)?.groupValues?.get(1)?.toIntOrNull()
+    if (httpCode != null) {
+        val message = when (httpCode) {
+            401, 403 ->
+                "Sumber $sourceName menolak akses (HTTP $httpCode). Situs mungkin " +
+                    "memblokir aplikasi atau meminta verifikasi. Coba lagi nanti."
+            404 -> "Sumber $sourceName tidak menemukan halaman itu (HTTP 404)."
+            429 ->
+                "Sumber $sourceName membatasi permintaan (HTTP 429). " +
+                    "Tunggu sebentar lalu coba lagi."
+            in 500..599 ->
+                "Server sumber $sourceName sedang bermasalah (HTTP $httpCode). " +
+                    "Coba lagi nanti."
+            else -> "Sumber $sourceName menjawab HTTP $httpCode. Coba lagi nanti."
+        }
+        return NetworkException(message, statusCode = httpCode, detail = detail)
+    }
+
+    val message = when {
+        chain.any {
+            it is java.net.SocketTimeoutException ||
+                it is java.io.InterruptedIOException
+        } ->
+            "Koneksi ke sumber $sourceName terlalu lama (timeout). " +
+                "Coba lagi sebentar lagi."
+        chain.any {
+            it is java.net.UnknownHostException ||
+                it is java.net.ConnectException ||
+                it is java.net.NoRouteToHostException
+        } ->
+            "Tidak bisa menjangkau sumber $sourceName. Periksa koneksi " +
+                "internet lalu coba lagi."
+        chain.any { it is javax.net.ssl.SSLException } ->
+            "Koneksi aman (SSL) ke sumber $sourceName gagal. Coba lagi nanti."
+        chain.any { it is java.io.IOException } ->
+            "Sumber $sourceName gagal dihubungi. Periksa koneksi internet " +
+                "lalu coba lagi."
+        else -> "Sumber $sourceName gagal memuat data. Coba lagi sebentar lagi."
+    }
+    return NetworkException(message, detail = detail)
+}
+
 // ---- Pemetaan model ekstensi -> model ZenRead (murni, teruji) ----
 
 fun extensionComicId(sourceId: Long, mangaUrl: String): String =
@@ -249,7 +323,6 @@ fun smangaToComic(
         coverTop = Color(0xFF14586B),
         coverBottom = Color(0xFF082A36),
         accent = Color(0xFFF5B544),
-        isSample = false,
         coverPage = cover?.let { PageRef.Remote(it, coverHeaders) },
         kind = ComicKind.ONLINE,
         sourceId = zenSourceId,
@@ -342,8 +415,10 @@ class ExtensionSourceAdapter(
 
     private fun <T> call(block: suspend () -> T): T = try {
         runBlocking { block() }
+    } catch (e: java.util.concurrent.CancellationException) {
+        throw e
     } catch (e: Exception) {
-        throw NetworkException("Sumber $name gagal: ${rootMessage(e)}")
+        throw friendlySourceError(name, e)
     }
 
     private fun mapMangas(mangas: List<SManga>): List<Comic> = mangas.map {

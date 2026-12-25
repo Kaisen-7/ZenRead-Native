@@ -13,16 +13,85 @@ class Prefs(context: Context) {
     private val prefs: SharedPreferences =
         context.getSharedPreferences("zenread_native", Context.MODE_PRIVATE)
 
+    init {
+        cleanLegacySampleData()
+    }
+
+    /**
+     * Sekali jalan tiap aplikasi dibuka: hapus fisik data komik contoh
+     * lama (favorit, terbaca, riwayat, chapter terakhir, posisi halaman,
+     * mode reader per judul, dan rujukan di state v1.0) supaya judul
+     * contoh yang sudah dihapus tidak muncul lagi. Idempoten dan murah
+     * bila sudah bersih.
+     */
+    private fun cleanLegacySampleData() {
+        val editor = prefs.edit()
+        var changed = false
+
+        // Baca mentah (getter sudah tersaring) supaya pembersihan fisik
+        // benar-benar menulis ulang nilai lama yang masih kotor.
+        val rawFavorites = prefs.getStringSet(KEY_FAVORITES, emptySet()) ?: emptySet()
+        val cleanFavorites = withoutLegacySampleComicIds(rawFavorites)
+        if (cleanFavorites != rawFavorites) {
+            editor.putStringSet(KEY_FAVORITES, cleanFavorites)
+            changed = true
+        }
+        val rawRead = prefs.getStringSet(KEY_READ, emptySet()) ?: emptySet()
+        val cleanRead = withoutLegacySampleChapterKeys(rawRead).toSet()
+        if (cleanRead != rawRead) {
+            editor.putStringSet(KEY_READ, cleanRead)
+            changed = true
+        }
+        val rawHistory = prefs.getString(KEY_HISTORY, "") ?: ""
+        val historyParts = if (rawHistory.contains('\n')) {
+            rawHistory.split('\n')
+        } else {
+            rawHistory.split(',')
+        }.filter { it.isNotBlank() }
+        val cleanHistory = withoutLegacySampleChapterKeys(historyParts)
+        if (cleanHistory != historyParts) {
+            editor.putString(KEY_HISTORY, cleanHistory.joinToString("\n"))
+            changed = true
+        }
+        prefs.all.keys.forEach { key ->
+            if (isLegacySamplePrefsKey(key)) {
+                editor.remove(key)
+                changed = true
+            }
+        }
+        val rawState = prefs.getString(KEY_APP_STATE, null)
+        if (rawState != null && legacySampleComicIds.any { rawState.contains(it) }) {
+            editor.putString(KEY_APP_STATE, cleanAppStateRaw(rawState))
+            changed = true
+        }
+        if (changed) editor.apply()
+    }
+
+    /** JSON state v1.0 tanpa rujukan komik contoh lama; rusak = apa adanya. */
+    private fun cleanAppStateRaw(raw: String): String =
+        runCatching {
+            cleanLegacySampleState(AppState.fromJson(org.json.JSONObject(raw)))
+                .toJson().toString()
+        }.getOrDefault(raw)
+
     var favorites: Set<String>
-        get() = prefs.getStringSet(KEY_FAVORITES, emptySet()) ?: emptySet()
+        get() = withoutLegacySampleComicIds(
+            prefs.getStringSet(KEY_FAVORITES, emptySet()) ?: emptySet(),
+        )
         set(value) {
-            prefs.edit().putStringSet(KEY_FAVORITES, value).apply()
+            prefs.edit()
+                .putStringSet(KEY_FAVORITES, withoutLegacySampleComicIds(value))
+                .apply()
         }
 
     var readChapters: Set<String>
-        get() = prefs.getStringSet(KEY_READ, emptySet()) ?: emptySet()
+        get() = withoutLegacySampleChapterKeys(
+            prefs.getStringSet(KEY_READ, emptySet()) ?: emptySet(),
+        ).toSet()
         set(value) {
-            prefs.edit().putStringSet(KEY_READ, value).apply()
+            prefs.edit()
+                .putStringSet(KEY_READ, withoutLegacySampleChapterKeys(value).toSet())
+                .apply()
         }
 
     /**
@@ -35,10 +104,13 @@ class Prefs(context: Context) {
             val raw = prefs.getString(KEY_HISTORY, "") ?: ""
             if (raw.isBlank()) return emptyList()
             val parts = if (raw.contains('\n')) raw.split('\n') else raw.split(',')
-            return parts.filter { it.isNotBlank() }
+            return withoutLegacySampleChapterKeys(parts.filter { it.isNotBlank() })
         }
         set(value) {
-            prefs.edit().putString(KEY_HISTORY, value.joinToString("\n")).apply()
+            prefs.edit().putString(
+                KEY_HISTORY,
+                withoutLegacySampleChapterKeys(value).joinToString("\n"),
+            ).apply()
         }
 
     fun lastChapter(comicId: String): Int =
@@ -113,7 +185,10 @@ class Prefs(context: Context) {
                 .getOrDefault(AppState())
         }
         set(value) {
-            prefs.edit().putString(KEY_APP_STATE, value.toJson().toString()).apply()
+            prefs.edit().putString(
+                KEY_APP_STATE,
+                cleanLegacySampleState(value).toJson().toString(),
+            ).apply()
         }
 
     /**
@@ -128,7 +203,15 @@ class Prefs(context: Context) {
 
     /** Semua entri mentah untuk backup, kecuali token AniList. */
     fun snapshotForBackup(): Map<String, Any?> =
-        prefs.all.filterKeys { it != KEY_ANILIST_TOKEN }
+        cleanLegacySampleRawEntries(
+            prefs.all.filterKeys { it != KEY_ANILIST_TOKEN },
+        ).mapValues { (key, value) ->
+            if (key == KEY_APP_STATE && value is String) {
+                cleanAppStateRaw(value)
+            } else {
+                value
+            }
+        }
 
     /**
      * Terapkan entri hasil impor backup. Mode timpa menghapus entri lama
@@ -141,10 +224,13 @@ class Prefs(context: Context) {
             editor.clear()
             if (token.isNotBlank()) editor.putString(KEY_ANILIST_TOKEN, token)
         }
-        entries.forEach { (key, value) ->
+        cleanLegacySampleRawEntries(entries).forEach { (key, value) ->
             if (key == KEY_ANILIST_TOKEN) return@forEach
             when (value) {
-                is String -> editor.putString(key, value)
+                is String -> editor.putString(
+                    key,
+                    if (key == KEY_APP_STATE) cleanAppStateRaw(value) else value,
+                )
                 is Int -> editor.putInt(key, value)
                 is Long -> editor.putLong(key, value)
                 is Boolean -> editor.putBoolean(key, value)

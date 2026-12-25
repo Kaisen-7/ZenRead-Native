@@ -27,8 +27,8 @@ android {
         applicationId = "id.zen.zenread.native"
         minSdk = 26
         targetSdk = 35
-        versionCode = 12
-        versionName = "1.1.1"
+        versionCode = 13
+        versionName = "1.1.2"
     }
 
     signingConfigs {
@@ -63,6 +63,12 @@ android {
     }
     buildFeatures {
         compose = true
+    }
+    dexOptions {
+        // CI kehabisan heap D8 saat mergeExtDexDebug (v1.1.1); beri ruang
+        // lebih besar untuk dexing. Build lokal offline tetap memakai
+        // GRADLE_OPTS yang sama seperti sebelumnya.
+        javaMaxHeapSize = "3g"
     }
     lint {
         // Mesin build lokal tidak bisa mengunduh lint-gradle dari proses

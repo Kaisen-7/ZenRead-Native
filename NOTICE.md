@@ -18,8 +18,9 @@ Kode di paket berikut diadaptasi dari proyek Mihon
 Setiap file hasil adaptasi membawa header atribusi di baris pertamanya.
 Teks lisensi Apache 2.0: <https://www.apache.org/licenses/LICENSE-2.0>
 
-Adaptasi yang dilakukan antara lain: NetworkHelper tanpa Metro/DoH/
-Cloudflare WebView, `Page` tanpa anotasi kotlinx-serialization,
+Adaptasi yang dilakukan antara lain: NetworkHelper tanpa Metro/DoH
+(CloudflareInterceptor WebView diadaptasi dari core-common Mihon),
+`Page` tanpa anotasi kotlinx-serialization,
 `SChapter.ContentAccess.Scheduled` memakai `java.time.Instant`, dan
 penyesuaian nullability OkHttp 4.12.
 

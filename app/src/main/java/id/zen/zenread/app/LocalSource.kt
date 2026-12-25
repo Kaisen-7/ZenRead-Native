@@ -137,7 +137,6 @@ private fun localComic(
         coverTop = palette.first,
         coverBottom = palette.second,
         accent = Color(0xFFF5B544),
-        isSample = false,
         coverPage = chapters.firstOrNull()?.pageRefs?.firstOrNull(),
         localChapters = chapters,
     )
@@ -268,7 +267,7 @@ fun listArchiveImages(context: Context, uri: Uri): List<String> {
 
 private fun openPageStream(context: Context, page: PageRef): InputStream? =
     when (page) {
-        is PageRef.Sample -> null
+        is PageRef.Unavailable -> null
         is PageRef.Remote ->
             runCatching {
                 fetchRemoteImageFile(context, page.url, page.headers).inputStream()
@@ -299,7 +298,7 @@ private val bitmapCache = object : LruCache<String, Bitmap>(24 * 1024) {
 }
 
 private fun cacheKey(page: PageRef, targetWidth: Int): String = when (page) {
-    is PageRef.Sample -> "sample"
+    is PageRef.Unavailable -> "unavailable"
     is PageRef.ImageFile -> "img:${page.uri}@$targetWidth"
     is PageRef.ZipEntry -> "zip:${page.archiveUri}#${page.entryName}@$targetWidth"
     is PageRef.Remote -> "remote:${page.url}@$targetWidth"
