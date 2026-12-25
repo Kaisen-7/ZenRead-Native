@@ -33,7 +33,7 @@ jobs:
         run: gradle :app:testDebugUnitTest --console=plain
 
       - name: Build debug APK
-        run: gradle :app:assembleDebug --console=plain
+        run: gradle :app:clean :app:assembleDebug --console=plain --stacktrace
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
