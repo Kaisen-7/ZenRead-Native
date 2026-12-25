@@ -47,6 +47,7 @@ import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Card
@@ -62,12 +63,14 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -113,6 +116,19 @@ fun ZenReadApp() {
     var selectedComicId by remember { mutableStateOf<String?>(null) }
     var reading by remember { mutableStateOf<Chapter?>(null) }
     var globalReaderMode by remember { mutableStateOf(prefs.readerMode) }
+    var appState by remember { mutableStateOf(prefs.appState) }
+    var onlineComics by remember { mutableStateOf<List<Comic>>(emptyList()) }
+    var downloads by remember { mutableStateOf<List<DownloadedChapter>>(emptyList()) }
+    val downloadProgress = remember { mutableStateMapOf<String, String>() }
+    var openingChapter by remember { mutableStateOf(false) }
+    var detailLoading by remember { mutableStateOf(false) }
+    var checkingUpdates by remember { mutableStateOf(false) }
+    var browseSeedQuery by remember { mutableStateOf<String?>(null) }
+
+    fun updateState(transform: (AppState) -> AppState) {
+        appState = transform(appState)
+        prefs.appState = appState
+    }
 
     // Sumber lokal (folder/CBZ pilihan Master) + hasil pindainya.
     var sources by remember { mutableStateOf(prefs.localSources) }
@@ -121,7 +137,9 @@ fun ZenReadApp() {
     var scanning by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
-    val allComics = localComics + sampleComics
+    val savedComics = appState.savedComics.map { it.toComic() }
+    val allComics = (localComics + savedComics + onlineComics + sampleComics)
+        .distinctBy { it.id }
 
     fun applyScan(source: LocalSource, result: ScanResult) {
         localComics = localComics.filterNot { comic ->
@@ -199,8 +217,23 @@ fun ZenReadApp() {
     LaunchedEffect(Unit) { sources.forEach { scanOne(it) } }
 
     fun toggleFavorite(comicId: String) {
-        favorites = if (comicId in favorites) favorites - comicId else favorites + comicId
+        val adding = comicId !in favorites
+        favorites = if (adding) favorites + comicId else favorites - comicId
         prefs.favorites = favorites
+        if (adding) {
+            allComics.firstOrNull { it.id == comicId }
+                ?.takeIf {
+                    it.kind == ComicKind.ONLINE || it.kind == ComicKind.IMPORTED
+                }
+                ?.let { comic ->
+                    updateState { state ->
+                        state.copy(
+                            savedComics = (listOf(SavedComic.fromComic(comic)) +
+                                state.savedComics.filterNot { it.id == comic.id }),
+                        )
+                    }
+                }
+        }
     }
 
     fun markRead(chapter: Chapter) {
@@ -210,11 +243,210 @@ fun ZenReadApp() {
         prefs.history = history
         prefs.setLastChapter(chapter.comicId, chapter.number)
         prefs.setLastChapterKey(chapter.comicId, chapter.key)
+        // Sinkron progres AniList bila tertaut dan token diisi.
+        val link = appState.anilistLinks[chapter.comicId]
+        val token = prefs.anilistToken
+        if (link != null && token.isNotBlank()) {
+            val progress = chapter.numberLabel?.toDoubleOrNull()?.toInt()
+                ?: chapter.number
+            scope.launch {
+                withContext(Dispatchers.IO) {
+                    runCatching { AniList.saveProgress(token, link.anilistId, progress) }
+                }
+            }
+        }
     }
 
+    fun refreshDownloads() {
+        scope.launch {
+            downloads = withContext(Dispatchers.IO) { listDownloads(context) }
+        }
+    }
+
+    /** Simpan/segarkan metadata judul online/impor di perpustakaan. */
+    fun saveComicMetadata(comic: Comic) {
+        if (comic.kind != ComicKind.ONLINE && comic.kind != ComicKind.IMPORTED) return
+        updateState { state ->
+            state.copy(
+                savedComics = (listOf(SavedComic.fromComic(comic)) +
+                    state.savedComics.filterNot { it.id == comic.id }),
+            )
+        }
+    }
+
+    fun openChapter(comic: Comic, chapter: Chapter) {
+        // Badge "Baru" hilang begitu judul dibuka.
+        if (comic.id in appState.newChapterBadges) {
+            updateState { it.copy(newChapterBadges = it.newChapterBadges - comic.id) }
+        }
+        when {
+            chapter.pageRefs.isNotEmpty() -> reading = chapter
+            else -> {
+                openingChapter = true
+                scope.launch {
+                    val outcome = withContext(Dispatchers.IO) {
+                        runCatching {
+                            val downloaded = downloadedPages(context, comic.id, chapter.key)
+                            if (downloaded != null) {
+                                chapter.copy(pageRefs = downloaded, pages = downloaded.size)
+                            } else {
+                                val source = SourceRegistry.byId(comic.sourceId)
+                                    ?: throw NetworkException(
+                                        "Judul ini belum terhubung ke sumber bacaan.",
+                                    )
+                                val urls = source.pages(chapter)
+                                if (urls.isEmpty()) {
+                                    throw NetworkException(
+                                        "Sumber tidak memberi halaman untuk chapter ini.",
+                                    )
+                                }
+                                chapter.copy(
+                                    pageRefs = urls.map { PageRef.Remote(it) },
+                                    pages = urls.size,
+                                )
+                            }
+                        }
+                    }
+                    openingChapter = false
+                    outcome.onSuccess { reading = it }
+                        .onFailure {
+                            notice = it.message ?: "Gagal membuka chapter."
+                            tab = Tab.Browse
+                        }
+                }
+            }
+        }
+    }
+
+    fun downloadOne(comic: Comic, chapter: Chapter) {
+        if (downloadProgress.containsKey(chapter.key)) return
+        downloadProgress[chapter.key] = "Menyiapkan…"
+        scope.launch {
+            val outcome = withContext(Dispatchers.IO) {
+                runCatching {
+                    val source = SourceRegistry.byId(comic.sourceId)
+                        ?: throw NetworkException("Chapter ini bukan dari sumber online.")
+                    val urls = source.pages(chapter)
+                    downloadChapter(context, comic, chapter, urls) { done, total ->
+                        scope.launch {
+                            downloadProgress[chapter.key] = "Mengunduh $done/$total"
+                        }
+                    }
+                }
+            }
+            downloadProgress.remove(chapter.key)
+            outcome.onSuccess {
+                notice = "Terunduh: ${comic.title} — ${chapter.title} " +
+                    "(${formatBytes(it.sizeBytes)})."
+                refreshDownloads()
+            }.onFailure {
+                notice = "Unduhan gagal: ${it.message ?: "kesalahan jaringan"}"
+            }
+        }
+    }
+
+    fun runUpdateCheck(manual: Boolean) {
+        if (checkingUpdates) return
+        val targets = allComics.filter {
+            it.kind == ComicKind.ONLINE && it.id in favorites
+        }
+        if (targets.isEmpty()) {
+            if (manual) {
+                notice = "Belum ada judul online favorit untuk dicek. " +
+                    "Favoritkan judul dari MangaDex dulu."
+            }
+            return
+        }
+        checkingUpdates = true
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                checkForUpdates(appState, targets, System.currentTimeMillis())
+            }
+            checkingUpdates = false
+            appState = result.state
+            prefs.appState = appState
+            if (result.updatedTitles.isNotEmpty()) {
+                notifyNewChapters(context, result.updatedTitles)
+                notice = "Chapter baru: " +
+                    result.updatedTitles.joinToString(", ") { it.first.title }
+            } else if (manual) {
+                notice = if (result.errorCount > 0) {
+                    "Cek selesai, ${result.errorCount} judul gagal dijangkau " +
+                        "(periksa koneksi)."
+                } else {
+                    "Tidak ada chapter baru untuk ${result.checkedCount} judul favorit."
+                }
+            }
+        }
+    }
+
+
     val selectedComic = allComics.firstOrNull { it.id == selectedComicId }
+    LaunchedEffect(selectedComicId) {
+        val comic = selectedComic ?: return@LaunchedEffect
+        if (comic.kind == ComicKind.ONLINE && chaptersOf(comic).isEmpty()) {
+            detailLoading = true
+            val outcome = withContext(Dispatchers.IO) {
+                runCatching {
+                    SourceRegistry.byId(comic.sourceId)?.detail(comic)
+                        ?: throw NetworkException("Sumber tidak dikenal.")
+                }
+            }
+            detailLoading = false
+            outcome.onSuccess { fresh ->
+                onlineComics = (listOf(fresh) +
+                    onlineComics.filterNot { it.id == fresh.id })
+                if (fresh.id in favorites ||
+                    appState.savedComics.any { it.id == fresh.id }
+                ) {
+                    saveComicMetadata(fresh)
+                }
+            }.onFailure {
+                notice = it.message ?: "Gagal memuat detail judul online."
+            }
+        }
+        refreshDownloads()
+    }
+    LaunchedEffect(Unit) {
+        refreshDownloads()
+        if (shouldAutoCheckUpdates(
+                appState.notificationsEnabled,
+                appState.lastUpdateCheck,
+                System.currentTimeMillis(),
+            )
+        ) {
+            runUpdateCheck(manual = false)
+        }
+    }
     val readingChapter = reading
     val readingComic = readingChapter?.let { ch -> allComics.firstOrNull { it.id == ch.comicId } }
+
+    if (openingChapter) {
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text("Membuka chapter…") },
+            text = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(color = ZenAmber, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(12.dp))
+                    Text("Mengambil daftar halaman dari sumber.")
+                }
+            },
+            confirmButton = {},
+        )
+    }
+    if (notice != null && (tab != Tab.Browse || selectedComic != null) &&
+        readingChapter == null
+    ) {
+        AlertDialog(
+            onDismissRequest = { notice = null },
+            title = { Text("ZenRead") },
+            text = { Text(notice ?: "") },
+            confirmButton = {
+                TextButton(onClick = { notice = null }) { Text("OK") }
+            },
+        )
+    }
 
     when {
         readingChapter != null && readingComic != null -> {
@@ -229,7 +461,7 @@ fun ZenReadApp() {
                     prefs.readerMode = it
                 },
                 onBack = { reading = null },
-                onOpenChapter = { reading = it },
+                onOpenChapter = { openChapter(readingComic, it) },
                 onMarkRead = { markRead(it) },
             )
         }
@@ -241,9 +473,42 @@ fun ZenReadApp() {
                 readChapters = readChapters,
                 lastChapter = prefs.lastChapter(selectedComic.id),
                 lastChapterKey = prefs.lastChapterKey(selectedComic.id),
+                loading = detailLoading,
+                categories = appState.categories,
+                comicCategoryIds = appState.assignments[selectedComic.id] ?: emptySet(),
+                onSetCategories = { ids ->
+                    updateState { setComicCategories(it, selectedComic.id, ids) }
+                },
+                anilistLink = appState.anilistLinks[selectedComic.id],
+                hasAnilistToken = prefs.anilistToken.isNotBlank(),
+                onLinkAnilist = { entry ->
+                    updateState { state ->
+                        state.copy(
+                            anilistLinks = state.anilistLinks + (selectedComic.id to
+                                AniListLink(
+                                    selectedComic.id, entry.id, entry.title,
+                                    entry.score, entry.status,
+                                )),
+                        )
+                    }
+                },
+                onUnlinkAnilist = {
+                    updateState { state ->
+                        state.copy(anilistLinks = state.anilistLinks - selectedComic.id)
+                    }
+                },
+                downloadedKeys = downloads.filter { it.comicId == selectedComic.id }
+                    .map { it.chapterKey }.toSet(),
+                downloadProgress = downloadProgress,
+                onDownloadChapter = { downloadOne(selectedComic, it) },
+                onSearchOnlineTitle = { title ->
+                    browseSeedQuery = title
+                    selectedComicId = null
+                    tab = Tab.Browse
+                },
                 onBack = { selectedComicId = null },
                 onToggleFavorite = { toggleFavorite(selectedComic.id) },
-                onOpenChapter = { reading = it },
+                onOpenChapter = { openChapter(selectedComic, it) },
             )
         }
         else -> {
@@ -271,6 +536,11 @@ fun ZenReadApp() {
                             comics = allComics,
                             favorites = favorites,
                             readChapters = readChapters,
+                            categories = appState.categories,
+                            assignments = appState.assignments,
+                            newBadges = appState.newChapterBadges,
+                            checkingUpdates = checkingUpdates,
+                            onCheckUpdates = { runUpdateCheck(manual = true) },
                             onToggleFavorite = { toggleFavorite(it) },
                             onOpenComic = { selectedComicId = it },
                         )
@@ -293,14 +563,33 @@ fun ZenReadApp() {
                             },
                             onRescan = { scanOne(it) },
                             onRemoveSource = { removeSource(it) },
+                            disabledSources = appState.disabledSources,
+                            onToggleSource = { sourceId, enabled ->
+                                updateState { state ->
+                                    state.copy(
+                                        disabledSources = if (enabled) {
+                                            state.disabledSources - sourceId
+                                        } else {
+                                            state.disabledSources + sourceId
+                                        },
+                                    )
+                                }
+                            },
+                            seedQuery = browseSeedQuery,
+                            onSeedConsumed = { browseSeedQuery = null },
+                            onOnlineResults = { results ->
+                                onlineComics = (results + onlineComics)
+                                    .distinctBy { it.id }
+                            },
                             onOpenComic = { selectedComicId = it },
                         )
                         Tab.History -> HistoryScreen(
                             comics = allComics,
                             history = history,
                             onOpenChapter = { chapter ->
+                                val comic = allComics.firstOrNull { it.id == chapter.comicId }
                                 selectedComicId = chapter.comicId
-                                reading = chapter
+                                if (comic != null) openChapter(comic, chapter)
                             },
                             onOpenComic = { selectedComicId = it },
                         )
@@ -314,6 +603,28 @@ fun ZenReadApp() {
                                 globalReaderMode = it
                                 prefs.readerMode = it
                             },
+                            prefs = prefs,
+                            appState = appState,
+                            onUpdateState = { updateState(it) },
+                            downloads = downloads,
+                            onDeleteDownload = { download ->
+                                scope.launch {
+                                    withContext(Dispatchers.IO) { deleteDownload(download) }
+                                    refreshDownloads()
+                                }
+                            },
+                            checkingUpdates = checkingUpdates,
+                            onCheckUpdates = { runUpdateCheck(manual = true) },
+                            onDataRestored = {
+                                favorites = prefs.favorites
+                                readChapters = prefs.readChapters
+                                history = prefs.history
+                                sources = prefs.localSources
+                                appState = prefs.appState
+                                globalReaderMode = prefs.readerMode
+                                sources.forEach { scanOne(it) }
+                            },
+                            onNotice = { notice = it },
                         )
                     }
                 }
@@ -324,7 +635,7 @@ fun ZenReadApp() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ScreenHeader(title: String, subtitle: String) {
+internal fun ScreenHeader(title: String, subtitle: String) {
     TopAppBar(
         title = {
             Column {
@@ -484,6 +795,7 @@ private fun ComicGridCard(
     comic: Comic,
     isFavorite: Boolean,
     readCount: Int,
+    hasNewChapter: Boolean = false,
     onToggleFavorite: () -> Unit,
     onClick: () -> Unit,
 ) {
@@ -496,7 +808,12 @@ private fun ComicGridCard(
                     .aspectRatio(0.68f),
             )
             Text(
-                if (comic.isSample) "Contoh" else "Lokal",
+                when (comic.kind) {
+                    ComicKind.SAMPLE -> "Contoh"
+                    ComicKind.LOCAL -> "Lokal"
+                    ComicKind.ONLINE -> "Online"
+                    ComicKind.IMPORTED -> "Impor Mihon"
+                } + if (hasNewChapter) " · Baru" else "",
                 color = if (comic.isSample) ZenMuted else Color(0xFF2B1D02),
                 fontSize = 9.sp,
                 fontWeight = FontWeight.Bold,
@@ -570,6 +887,11 @@ private fun LibraryScreen(
     comics: List<Comic>,
     favorites: Set<String>,
     readChapters: Set<String>,
+    categories: List<Category>,
+    assignments: Map<String, Set<String>>,
+    newBadges: Set<String>,
+    checkingUpdates: Boolean,
+    onCheckUpdates: () -> Unit,
     onToggleFavorite: (String) -> Unit,
     onOpenComic: (String) -> Unit,
 ) {
@@ -577,11 +899,15 @@ private fun LibraryScreen(
     var category by remember { mutableStateOf("Semua") }
 
     val filtered = comics.filter { comic ->
-        val matchesCategory = when (category) {
-            "Semua" -> true
-            "Favorit" -> comic.id in favorites
-            "Lokal" -> !comic.isSample
-            "Contoh" -> comic.isSample
+        val matchesCategory = when {
+            category == "Semua" -> true
+            category == "Favorit" -> comic.id in favorites
+            category == "Lokal" -> comic.kind == ComicKind.LOCAL
+            category == "Online" -> comic.kind == ComicKind.ONLINE
+            category == "Impor Mihon" -> comic.kind == ComicKind.IMPORTED
+            category == "Contoh" -> comic.isSample
+            category.startsWith("cat:") ->
+                assignments[comic.id]?.contains(category.removePrefix("cat:")) == true
             else -> comic.genre == category
         }
         val matchesQuery = query.isBlank() ||
@@ -593,8 +919,9 @@ private fun LibraryScreen(
     Column(Modifier.fillMaxSize()) {
         ScreenHeader(
             "ZenRead",
-            "Perpustakaan · ${comics.count { !it.isSample }} lokal, " +
-                "${comics.count { it.isSample }} contoh",
+            "Perpustakaan · ${comics.count { it.kind == ComicKind.LOCAL }} lokal, " +
+                "${comics.count { it.kind == ComicKind.ONLINE }} online, " +
+                "${comics.count { it.kind == ComicKind.IMPORTED }} impor",
         )
         SearchField(query, { query = it }, "Cari judul atau penulis…")
         LazyRow(
@@ -607,6 +934,25 @@ private fun LibraryScreen(
                     onClick = { category = genre },
                     label = { Text(genre) },
                 )
+            }
+            items(categories, key = { it.id }) { cat ->
+                FilterChip(
+                    selected = category == "cat:${cat.id}",
+                    onClick = { category = "cat:${cat.id}" },
+                    label = { Text(cat.name) },
+                )
+            }
+            item {
+                OutlinedButton(onClick = onCheckUpdates, enabled = !checkingUpdates) {
+                    if (checkingUpdates) {
+                        CircularProgressIndicator(
+                            color = ZenAmber,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    Text("Cek chapter baru")
+                }
             }
         }
         if (filtered.isEmpty()) {
@@ -626,7 +972,10 @@ private fun LibraryScreen(
                     ComicGridCard(
                         comic = comic,
                         isFavorite = comic.id in favorites,
-                        readCount = readChapters.count { it.startsWith(comic.id + ":") },
+                        readCount = readChapters.count {
+                            it.startsWith(comic.id + ":") || it.startsWith(comic.id + "|")
+                        },
+                        hasNewChapter = comic.id in newBadges,
                         onToggleFavorite = { onToggleFavorite(comic.id) },
                         onClick = { onOpenComic(comic.id) },
                     )
@@ -648,9 +997,56 @@ private fun BrowseScreen(
     onAddArchive: () -> Unit,
     onRescan: (LocalSource) -> Unit,
     onRemoveSource: (LocalSource) -> Unit,
+    disabledSources: Set<String>,
+    onToggleSource: (String, Boolean) -> Unit,
+    seedQuery: String?,
+    onSeedConsumed: () -> Unit,
+    onOnlineResults: (List<Comic>) -> Unit,
     onOpenComic: (String) -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
+    var onlineQuery by remember { mutableStateOf("") }
+    var onlineResults by remember { mutableStateOf<List<Comic>>(emptyList()) }
+    var onlineLoading by remember { mutableStateOf(false) }
+    var onlineError by remember { mutableStateOf<String?>(null) }
+    var onlineMode by remember { mutableStateOf("") }
+    val browseScope = rememberCoroutineScope()
+
+    fun runOnline(mode: String, text: String) {
+        val source = SourceRegistry.all.firstOrNull { it.id !in disabledSources }
+        if (source == null) {
+            onlineError = "Semua sumber online nonaktif. Aktifkan satu sumber dulu."
+            return
+        }
+        onlineLoading = true
+        onlineError = null
+        onlineMode = mode
+        browseScope.launch {
+            val outcome = withContext(Dispatchers.IO) {
+                runCatching {
+                    if (mode == "populer") source.popular() else source.search(text)
+                }
+            }
+            onlineLoading = false
+            outcome.onSuccess { results ->
+                onlineResults = results
+                onOnlineResults(results)
+                if (results.isEmpty()) {
+                    onlineError = "Tidak ada hasil untuk pencarian itu."
+                }
+            }.onFailure {
+                onlineError = it.message ?: "Gagal terhubung ke sumber online."
+            }
+        }
+    }
+
+    LaunchedEffect(seedQuery) {
+        if (seedQuery != null) {
+            onlineQuery = seedQuery
+            onSeedConsumed()
+            runOnline("cari", seedQuery)
+        }
+    }
     val filtered = comics.filter {
         query.isBlank() ||
             it.title.contains(query, ignoreCase = true) ||
@@ -659,7 +1055,7 @@ private fun BrowseScreen(
     }
 
     Column(Modifier.fillMaxSize()) {
-        ScreenHeader("Jelajah", "Sumber lokal dan katalog")
+        ScreenHeader("Jelajah", "Sumber online, lokal, dan katalog")
         SearchField(query, { query = it }, "Cari judul lokal atau contoh…")
 
         LazyColumn(
@@ -667,6 +1063,134 @@ private fun BrowseScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier.fillMaxSize(),
         ) {
+            item {
+                Text("Sumber online", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+            }
+            items(SourceRegistry.all, key = { it.id }) { source ->
+                val enabled = source.id !in disabledSources
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = ZenSurface),
+                ) {
+                    Column(Modifier.padding(16.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    "${source.name} (${source.language})",
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(source.description, color = ZenMuted, fontSize = 12.sp)
+                            }
+                            Switch(
+                                checked = enabled,
+                                onCheckedChange = { onToggleSource(source.id, it) },
+                            )
+                        }
+                        if (enabled) {
+                            Spacer(Modifier.height(10.dp))
+                            OutlinedTextField(
+                                value = onlineQuery,
+                                onValueChange = { onlineQuery = it },
+                                modifier = Modifier.fillMaxWidth(),
+                                placeholder = { Text("Cari judul di ${source.name}…") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(16.dp),
+                            )
+                            Spacer(Modifier.height(10.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Button(
+                                    onClick = { runOnline("cari", onlineQuery) },
+                                    enabled = !onlineLoading && onlineQuery.isNotBlank(),
+                                    modifier = Modifier.weight(1f),
+                                ) { Text("Cari") }
+                                OutlinedButton(
+                                    onClick = { runOnline("populer", "") },
+                                    enabled = !onlineLoading,
+                                    modifier = Modifier.weight(1f),
+                                ) { Text("Populer") }
+                            }
+                            if (onlineLoading) {
+                                Spacer(Modifier.height(10.dp))
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    CircularProgressIndicator(
+                                        color = ZenAmber,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        "Menghubungi ${source.name}…",
+                                        color = ZenMuted,
+                                        fontSize = 13.sp,
+                                    )
+                                }
+                            }
+                            if (onlineError != null) {
+                                Spacer(Modifier.height(8.dp))
+                                Text(
+                                    onlineError ?: "",
+                                    color = Color(0xFFFF9D8A),
+                                    fontSize = 13.sp,
+                                )
+                                TextButton(
+                                    onClick = { runOnline(onlineMode, onlineQuery) },
+                                ) { Text("Coba lagi") }
+                            }
+                        }
+                    }
+                }
+            }
+            if (onlineResults.isNotEmpty()) {
+                item {
+                    Text(
+                        "Hasil online (${onlineResults.size})",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 16.sp,
+                    )
+                }
+                items(onlineResults, key = { it.id }) { comic ->
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable { onOpenComic(comic.id) },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        ComicCover(
+                            comic,
+                            Modifier
+                                .width(54.dp)
+                                .aspectRatio(0.68f),
+                        )
+                        Spacer(Modifier.width(14.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                comic.title,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                "${comic.author} · ${comic.genre}",
+                                color = ZenMuted,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                "Online · MangaDex" +
+                                    (comic.status?.let { " · $it" } ?: "") +
+                                    if (comic.id in favorites) " · favorit" else "",
+                                color = ZenMuted,
+                                fontSize = 12.sp,
+                            )
+                        }
+                        Icon(
+                            Icons.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = ZenMuted,
+                        )
+                    }
+                }
+            }
             item {
                 Text("Sumber lokal", fontWeight = FontWeight.Bold, fontSize = 16.sp)
             }
@@ -841,7 +1365,12 @@ private fun BrowseScreen(
                         Text(comic.title, fontWeight = FontWeight.SemiBold)
                         Text(
                             "${comic.author} · ${comic.genre} · " +
-                                if (comic.isSample) "Contoh" else "Lokal",
+                                when (comic.kind) {
+                                ComicKind.SAMPLE -> "Contoh"
+                                ComicKind.LOCAL -> "Lokal"
+                                ComicKind.ONLINE -> "Online"
+                                ComicKind.IMPORTED -> "Impor Mihon"
+                            },
                             color = ZenMuted,
                             fontSize = 12.sp,
                         )
@@ -946,107 +1475,6 @@ private fun HistoryScreen(
     }
 }
 
-@Composable
-private fun MoreScreen(
-    favoriteCount: Int,
-    readCount: Int,
-    localCount: Int,
-    sourceCount: Int,
-    readerMode: ReaderMode,
-    onReaderModeChange: (ReaderMode) -> Unit,
-) {
-    Column(Modifier.fillMaxSize()) {
-        ScreenHeader("Lainnya", "Tentang ZenRead")
-        LazyColumn(
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            item {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = ZenSurface),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(Modifier.padding(16.dp)) {
-                        Text(
-                            "ZenRead Native v0.3.0",
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 18.sp,
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            "Pembaca manga & manhwa yang dibangun dari nol dengan " +
-                                "Kotlin + Jetpack Compose. Bisa membaca folder " +
-                                "komik dan file CBZ/ZIP lokal pilihan Master, dengan " +
-                                "reader vertikal maupun horizontal + zoom; katalog " +
-                                "contoh fiktif tetap ada sebagai penanda \"Contoh\".",
-                            color = ZenMuted,
-                        )
-                    }
-                }
-            }
-            item {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = ZenSurface),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(Modifier.padding(16.dp)) {
-                        Text("Statistik kamu", fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.height(6.dp))
-                        Text("Judul favorit: $favoriteCount", color = ZenMuted)
-                        Text("Chapter terbaca: $readCount", color = ZenMuted)
-                        Text("Judul lokal: $localCount dari $sourceCount sumber", color = ZenMuted)
-                        Text(
-                            "Favorit, riwayat, dan progres tersimpan di perangkat ini.",
-                            color = ZenMuted,
-                        )
-                    }
-                }
-            }
-            item {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = ZenSurface),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(Modifier.padding(16.dp)) {
-                        Text("Mode reader bawaan", fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            "Dipakai untuk judul yang belum pernah diatur sendiri. " +
-                                "Mode bisa juga diganti dari dalam reader dan " +
-                                "tersimpan per judul.",
-                            color = ZenMuted,
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        ReaderModeSelector(
-                            selected = readerMode,
-                            onSelect = onReaderModeChange,
-                        )
-                    }
-                }
-            }
-            item {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = ZenSurface),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(Modifier.padding(16.dp)) {
-                        Text("Roadmap", fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.height(6.dp))
-                        Text("• Sistem sumber / ekstensi online", color = ZenMuted)
-                        Text("• Unduh chapter untuk dibaca offline", color = ZenMuted)
-                        Text("• Backup & restore perpustakaan", color = ZenMuted)
-                        Text(
-                            "Semua di atas rencana, belum tersedia di v0.3.",
-                            color = ZenAmber,
-                            fontSize = 12.sp,
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun DetailScreen(
@@ -1055,15 +1483,29 @@ private fun DetailScreen(
     readChapters: Set<String>,
     lastChapter: Int,
     lastChapterKey: String?,
+    loading: Boolean,
+    categories: List<Category>,
+    comicCategoryIds: Set<String>,
+    onSetCategories: (Set<String>) -> Unit,
+    anilistLink: AniListLink?,
+    hasAnilistToken: Boolean,
+    onLinkAnilist: (AniListEntry) -> Unit,
+    onUnlinkAnilist: () -> Unit,
+    downloadedKeys: Set<String>,
+    downloadProgress: Map<String, String>,
+    onDownloadChapter: (Chapter) -> Unit,
+    onSearchOnlineTitle: (String) -> Unit,
     onBack: () -> Unit,
     onToggleFavorite: () -> Unit,
     onOpenChapter: (Chapter) -> Unit,
 ) {
-    val chapters = remember(comic.id) { chaptersOf(comic) }
+    val chapters = remember(comic.id, comic.localChapters) { chaptersOf(comic) }
+    var categoryDialog by remember { mutableStateOf(false) }
+    var anilistDialog by remember { mutableStateOf(false) }
     val continueChapter = chapters.firstOrNull { it.key == lastChapterKey }
         ?: chapters.firstOrNull { it.number == lastChapter }
         ?: chapters.firstOrNull { it.key !in readChapters }
-        ?: chapters.first()
+        ?: chapters.firstOrNull()
 
     Column(Modifier.fillMaxSize()) {
         TopAppBar(
@@ -1100,7 +1542,12 @@ private fun DetailScreen(
                         Text(comic.author, color = ZenMuted)
                         Text(
                             "${comic.genre} · ${comic.chapterCount} chapter · " +
-                                if (comic.isSample) "Contoh" else "Lokal",
+                                when (comic.kind) {
+                                ComicKind.SAMPLE -> "Contoh"
+                                ComicKind.LOCAL -> "Lokal"
+                                ComicKind.ONLINE -> "Online"
+                                ComicKind.IMPORTED -> "Impor Mihon"
+                            },
                             color = ZenMuted,
                         )
                         if (comic.isSample) {
@@ -1130,12 +1577,72 @@ private fun DetailScreen(
                             Spacer(Modifier.width(8.dp))
                             Text(if (isFavorite) "Di favorit" else "Tambah favorit")
                         }
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedButton(onClick = { categoryDialog = true }) {
+                            Text(
+                                if (comicCategoryIds.isEmpty()) {
+                                    "Atur kategori"
+                                } else {
+                                    "Kategori: " + categories
+                                        .filter { it.id in comicCategoryIds }
+                                        .joinToString(", ") { it.name }
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+            item {
+                AniListCard(
+                    link = anilistLink,
+                    hasToken = hasAnilistToken,
+                    onSearch = { anilistDialog = true },
+                    onUnlink = onUnlinkAnilist,
+                )
+            }
+            if (comic.kind == ComicKind.IMPORTED) {
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = ZenSurface),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(Modifier.padding(16.dp)) {
+                            Text("Judul impor Mihon", fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                "Entri ini baru metadata dari backup Mihon dan " +
+                                    "belum terhubung ke sumber bacaan. Cari judul " +
+                                    "yang sama di MangaDex, lalu favoritkan hasil " +
+                                    "onlinenya untuk mulai membaca di ZenRead.",
+                                color = ZenMuted,
+                                fontSize = 13.sp,
+                            )
+                            Spacer(Modifier.height(10.dp))
+                            Button(onClick = { onSearchOnlineTitle(comic.title) }) {
+                                Text("Cari judul ini di MangaDex")
+                            }
+                        }
+                    }
+                }
+            }
+            if (loading) {
+                item {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(
+                            color = ZenAmber,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text("Memuat daftar chapter dari MangaDex…", color = ZenMuted)
                     }
                 }
             }
             item {
                 Text(comic.synopsis, color = ZenOnBackground.copy(alpha = 0.9f))
             }
+            if (continueChapter != null) {
             item {
                 Button(
                     onClick = { onOpenChapter(continueChapter) },
@@ -1150,6 +1657,27 @@ private fun DetailScreen(
                             "Mulai: ${continueChapter.title}"
                         },
                     )
+                }
+            }
+            }
+            if (comic.kind == ComicKind.ONLINE && chapters.isNotEmpty()) {
+                item {
+                    val unread = chapters.filter {
+                        it.key !in readChapters && it.key !in downloadedKeys
+                    }.take(5)
+                    OutlinedButton(
+                        onClick = { unread.forEach(onDownloadChapter) },
+                        enabled = unread.isNotEmpty(),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            if (unread.isEmpty()) {
+                                "Semua chapter terbaca/terunduh"
+                            } else {
+                                "Unduh ${unread.size} chapter belum terbaca"
+                            },
+                        )
+                    }
                 }
             }
             item {
@@ -1186,10 +1714,22 @@ private fun DetailScreen(
                         )
                         Text(
                             (if (comic.isSample) chapter.title + " · " else "") +
-                                "${chapter.pageCount} halaman",
-                            color = ZenMuted,
+                                if (chapter.pageCount > 0) {
+                                    "${chapter.pageCount} halaman"
+                                } else {
+                                    "halaman dari sumber"
+                                } +
+                                if (chapter.key in downloadedKeys) " · Terunduh" else "",
+                            color = if (chapter.key in downloadedKeys) {
+                                ZenAmber
+                            } else {
+                                ZenMuted
+                            },
                             fontSize = 12.sp,
                         )
+                        downloadProgress[chapter.key]?.let { progress ->
+                            Text(progress, color = ZenAmber, fontSize = 11.sp)
+                        }
                         if (isLast) {
                             Text(
                                 "Terakhir dibaca",
@@ -1198,6 +1738,14 @@ private fun DetailScreen(
                                 fontWeight = FontWeight.Bold,
                             )
                         }
+                    }
+                    if (comic.kind == ComicKind.ONLINE &&
+                        chapter.key !in downloadedKeys
+                    ) {
+                        TextButton(
+                            onClick = { onDownloadChapter(chapter) },
+                            enabled = !downloadProgress.containsKey(chapter.key),
+                        ) { Text("Unduh") }
                     }
                     if (isRead) {
                         Icon(
@@ -1209,6 +1757,27 @@ private fun DetailScreen(
                 }
             }
         }
+    }
+    if (categoryDialog) {
+        CategoryAssignDialog(
+            categories = categories,
+            selected = comicCategoryIds,
+            onDismiss = { categoryDialog = false },
+            onConfirm = { ids ->
+                onSetCategories(ids)
+                categoryDialog = false
+            },
+        )
+    }
+    if (anilistDialog) {
+        AniListSearchDialog(
+            initialQuery = comic.title,
+            onDismiss = { anilistDialog = false },
+            onPick = { entry ->
+                onLinkAnilist(entry)
+                anilistDialog = false
+            },
+        )
     }
 }
 

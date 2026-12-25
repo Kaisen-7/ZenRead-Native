@@ -105,6 +105,58 @@ class Prefs(context: Context) {
             prefs.edit().putString(KEY_SOURCES, raw).apply()
         }
 
+    /** State v1.0 (kategori, judul tersimpan, tautan AniList, pengaturan). */
+    var appState: AppState
+        get() {
+            val raw = prefs.getString(KEY_APP_STATE, null) ?: return AppState()
+            return runCatching { AppState.fromJson(org.json.JSONObject(raw)) }
+                .getOrDefault(AppState())
+        }
+        set(value) {
+            prefs.edit().putString(KEY_APP_STATE, value.toJson().toString()).apply()
+        }
+
+    /**
+     * Token AniList pribadi. Disimpan lokal saja dan TIDAK PERNAH ikut
+     * backup (lihat Backup.kt yang tidak membaca kunci ini).
+     */
+    var anilistToken: String
+        get() = prefs.getString(KEY_ANILIST_TOKEN, "") ?: ""
+        set(value) {
+            prefs.edit().putString(KEY_ANILIST_TOKEN, value.trim()).apply()
+        }
+
+    /** Semua entri mentah untuk backup, kecuali token AniList. */
+    fun snapshotForBackup(): Map<String, Any?> =
+        prefs.all.filterKeys { it != KEY_ANILIST_TOKEN }
+
+    /**
+     * Terapkan entri hasil impor backup. Mode timpa menghapus entri lama
+     * (token AniList tetap dipertahankan); mode gabung hanya menambah.
+     */
+    fun restoreFromBackup(entries: Map<String, Any?>, replace: Boolean) {
+        val editor = prefs.edit()
+        if (replace) {
+            val token = anilistToken
+            editor.clear()
+            if (token.isNotBlank()) editor.putString(KEY_ANILIST_TOKEN, token)
+        }
+        entries.forEach { (key, value) ->
+            if (key == KEY_ANILIST_TOKEN) return@forEach
+            when (value) {
+                is String -> editor.putString(key, value)
+                is Int -> editor.putInt(key, value)
+                is Long -> editor.putLong(key, value)
+                is Boolean -> editor.putBoolean(key, value)
+                is Float -> editor.putFloat(key, value)
+                is Set<*> -> editor.putStringSet(
+                    key, value.filterIsInstance<String>().toSet(),
+                )
+            }
+        }
+        editor.apply()
+    }
+
     private companion object {
         const val KEY_FAVORITES = "favorites"
         const val KEY_READ = "read_chapters"
@@ -115,5 +167,7 @@ class Prefs(context: Context) {
         const val KEY_READER_MODE = "reader_mode"
         const val KEY_READER_MODE_PREFIX = "reader_mode_"
         const val KEY_PAGE_POS_PREFIX = "page_pos_"
+        const val KEY_APP_STATE = "app_state_v1"
+        const val KEY_ANILIST_TOKEN = "anilist_token"
     }
 }

@@ -5,122 +5,172 @@ Jetpack Compose (Material 3). Ini proyek terpisah dari fork Mihon
 (`Kaisen-7/ZenRead`); paket aplikasinya `id.zen.zenread.native` supaya bisa
 terpasang berdampingan dengan APK fork (`id.zen.zenread`) maupun Mihon asli.
 
-- minSdk 26, targetSdk/compileSdk 35
+- minSdk 26, targetSdk/compileSdk 35, versi **1.0.0** (versionCode 10)
 - Single activity, navigasi state sendiri (tanpa library navigation)
 - Dependensi minimal: AndroidX Core, Activity Compose, Compose BOM +
-  Material 3, kotlinx-coroutines. Tanpa Coil, Room, atau Hilt.
-- Persistensi: SharedPreferences (favorit, chapter terbaca, terakhir dibaca,
-  riwayat, daftar sumber lokal, mode reader, posisi halaman per chapter).
+  Material 3, kotlinx-coroutines. Jaringan memakai `HttpURLConnection` +
+  `org.json` bawaan Android — tanpa Coil, Retrofit, Room, atau Hilt.
+- Persistensi: SharedPreferences (favorit, terbaca, riwayat, posisi halaman,
+  mode reader, kategori, metadata judul online/impor, tautan AniList,
+  pengaturan). Unduhan chapter disimpan di penyimpanan internal aplikasi.
+- Izin: `INTERNET` (sumber online, AniList) dan `POST_NOTIFICATIONS`
+  (diminta hanya saat fitur notifikasi diaktifkan). File lokal dibaca lewat
+  Storage Access Framework per folder/file pilihan pengguna, tanpa izin
+  penyimpanan luas.
+- Lisensi: MIT (lihat `LICENSE`).
+
+## Fitur v1.0.0
+
+### Sumber online (MangaDex)
+
+- Tab **Jelajah** menampilkan daftar sumber online dengan saklar
+  aktif/nonaktif. Sumber bawaan pertama: **MangaDex** lewat API publik
+  resminya (`api.mangadex.org`), User-Agent `ZenRead/1.0`.
+- **Cari judul** dan daftar **Populer**; detail menampilkan sampul
+  (`uploads.mangadex.org`), sinopsis, status, dan daftar chapter bahasa
+  **Indonesia + Inggris** (bahasa ditandai `[ID]`/`[EN]` per chapter).
+  Chapter eksternal (tautan keluar) disaring. Content rating dibatasi
+  **safe + suggestive** saja.
+- Halaman chapter diambil lewat endpoint at-home MangaDex dan dibaca
+  dengan reader yang sama (3 mode + zoom + posisi + riwayat). Sampul dan
+  halaman jaringan memakai cache memori + disk sederhana dan decode
+  tersampling.
+- Judul online yang difavoritkan masuk Perpustakaan dengan metadata
+  tersimpan, jadi tetap tampil saat offline.
+- Error jaringan/rate-limit ditampilkan sebagai pesan ramah dengan tombol
+  **Coba lagi**; semua layar online punya indikator loading.
+- **Catatan jujur:** ini sistem sumber *internal* — sumber baru ditambah
+  di kode (`Source` + `SourceRegistry` di `Online.kt`). Ini **bukan**
+  sistem ekstensi APK terpisah ala Mihon; tidak ada plugin pihak ketiga
+  yang dimuat saat runtime.
+
+### Unduh chapter offline
+
+- Tombol **Unduh** per chapter online di halaman detail, plus tombol
+  **Unduh 5 chapter belum terbaca**.
+- Progres unduhan tampil per chapter; halaman disimpan ke penyimpanan
+  internal aplikasi. Reader otomatis memakai salinan unduhan bila ada
+  (badge **Terunduh** di daftar chapter).
+- Kelola unduhan di tab **Lainnya**: daftar chapter terunduh, ukuran,
+  hapus per chapter.
+- Unduhan ditulis ke folder sementara dan dipindah sekaligus setelah
+  lengkap; unduhan yang gagal di tengah jalan tidak meninggalkan chapter
+  setengah jadi yang dianggap lengkap.
+
+### Kategori perpustakaan
+
+- Buat/ubah nama/hapus kategori di tab **Lainnya** (mis. Manhwa, Manga,
+  Selesai). Hapus kategori tidak menghapus judul di dalamnya.
+- Tetapkan judul (lokal/online/contoh/impor) ke banyak kategori dari
+  halaman detail (**Atur kategori**).
+- Chip filter kategori tampil di Perpustakaan di samping chip bawaan
+  (Semua/Favorit/Lokal/Online/Impor Mihon/Contoh/genre).
+
+### Backup & restore
+
+- **Ekspor** di tab Lainnya menulis satu file JSON pilihan pengguna
+  (nama usulan `zenread-backup-YYYYMMDD.json`): favorit, riwayat, status
+  terbaca, posisi halaman, mode reader global + per judul, kategori +
+  penugasan, metadata judul online/impor, tautan AniList, sumber lokal,
+  dan pengaturan. Ada penanda `format` + `version`.
+- **Impor** memvalidasi file (pesan jelas bila rusak/bukan backup
+  ZenRead/dari versi lebih baru), lalu menawarkan **Gabung** (melengkapi
+  data sekarang) atau **Timpa** (mengganti data sekarang).
+- Token AniList **tidak pernah** ikut backup. Sumber lokal ikut tercatat
+  sebagai URI, tetapi izin foldernya mungkin perlu diberikan ulang di
+  perangkat baru.
+
+### Impor backup Mihon
+
+- Pilih file `.tachibk` (gzip protobuf) di tab Lainnya. Parser wire-format
+  protobuf ditulis sendiri tanpa library; yang diekstrak: judul, penulis,
+  genre, sampul, kategori, dan jumlah chapter terbaca.
+- Pratinjau jumlah judul/kategori/chapter terbaca ditampilkan sebelum
+  impor. Hasilnya entri metadata berlabel **Impor Mihon** di Perpustakaan.
+- **Catatan jujur:** entri impor belum bisa dibaca sampai dicocokkan ke
+  sumber online/lokal — halaman detailnya menyediakan tombol **Cari judul
+  ini di MangaDex**. File rusak ditolak dengan pesan jelas.
+
+### AniList
+
+- Dari halaman detail, **Cari & tautkan AniList** memakai GraphQL publik
+  AniList (pencarian tanpa login); skor dan status entri tertaut tampil
+  di detail.
+- Token AniList **opsional** di tab Lainnya (disimpan lokal saja, tidak
+  pernah diekspor) untuk sinkron progres chapter terbaca otomatis. Tanpa
+  token, tautan tetap jalan; yang tidak jalan hanya sinkron progresnya.
+
+### Notifikasi chapter baru
+
+- Judul online favorit bisa dicek chapter barunya lewat tombol **Cek
+  chapter baru** (Perpustakaan/Lainnya) atau otomatis saat aplikasi dibuka
+  bila fitur diaktifkan di Lainnya — dibatasi maks **1x per 6 jam**.
+- Judul dengan chapter baru mendapat badge **Baru** di Perpustakaan dan
+  notifikasi Android (izin `POST_NOTIFICATIONS` diminta saat fitur
+  diaktifkan).
+- **Catatan jujur:** ini bukan pemantauan latar 24 jam; pengecekan hanya
+  berjalan saat aplikasi dibuka atau tombol cek ditekan.
 
 ## Fitur v0.3.0 — reader horizontal + zoom
 
-- **Tiga mode reader**, bisa diganti dari panel pengaturan di dalam reader
-  (ikon roda gigi) atau dari tab **Lainnya** sebagai mode bawaan:
-  - **Vertikal**: scroll ke bawah (perilaku v0.2).
-  - **Kiri → kanan**: geser halaman seperti buku biasa.
-  - **Kanan → kiri**: gaya manga, halaman berikutnya dengan geser ke kanan.
-  Mode tersimpan **per judul** (mengalahkan mode bawaan global); mengganti
-  mode di reader juga memperbarui mode bawaan untuk judul berikutnya.
-- **Zoom** di mode horizontal: cubit dua jari untuk zoom 1x–4x, geser satu
-  jari untuk pan saat ter-zoom (swipe halaman nonaktif selama ter-zoom),
-  ketuk dua kali untuk zoom 2x di titik ketuk / kembali 1x. Zoom reset
-  saat ganti halaman dan offset pan dibatasi supaya halaman tidak hilang
-  dari layar.
-- **Zona ketuk**: sisi kiri/kanan layar untuk halaman sebelum/sesudah
-  mengikuti arah mode (di kanan-ke-kiri, sisi kiri = berikutnya), ketuk
-  tengah untuk tampil/sembunyi UI reader.
-- **Slider lompat halaman** + indikator "Halaman X dari Y" di UI reader;
-  arah slider mengikuti mode (kanan-ke-kiri: awal di kanan). Swipe melewati
-  halaman terakhir menampilkan kartu akhir chapter dengan tombol lanjut.
-- **Posisi halaman terakhir per chapter tersimpan**: membuka chapter yang
-  sama melanjutkan dari halaman terakhir di semua mode.
+- Tiga mode reader (vertikal, horizontal kiri-ke-kanan, horizontal
+  kanan-ke-kiri gaya manga), diganti dari panel pengaturan di reader atau
+  tab Lainnya; tersimpan per judul sekaligus sebagai bawaan global.
+- Pinch zoom 1x–4x + pan + ketuk dua kali di mode horizontal; zona ketuk
+  kiri/kanan/tengah; slider lompat halaman; posisi halaman terakhir per
+  chapter tersimpan.
 
 ## Fitur v0.2.0 — baca file lokal CBZ/folder
 
-- **Tambah folder lokal** lewat Storage Access Framework
-  (`OpenDocumentTree`) dan **tambah file CBZ/ZIP** (`OpenMultipleDocuments`).
-  Izin akses bersifat persisten per folder/file yang dipilih, jadi tetap
-  terbaca setelah aplikasi ditutup atau HP restart. ZenRead **tidak**
-  meminta izin penyimpanan luas (`MANAGE_EXTERNAL_STORAGE`).
-- **Kelola sumber** di tab Jelajah: daftar folder/file yang ditambah,
-  tombol pindai ulang per sumber, dan hapus sumber dari ZenRead (file asli
-  tidak disentuh). Izin yang dicabut atau file yang hilang menampilkan
-  pesan jelas, bukan crash.
-- Judul lokal tampil menyatu di **Perpustakaan** dan **Jelajah**, bisa
-  dicari, difavoritkan, masuk **Riwayat**, dengan status chapter
-  terbaca/terakhir dibaca yang persisten (ID stabil berbasis URI).
-  Katalog contoh fiktif tetap ada dengan penanda **Contoh**; judul dari
-  file Master berpenanda **Lokal**.
-- **Sampul** judul lokal = gambar pertama chapter pertama (thumbnail
-  ter-sample). **Reader** menampilkan gambar asli dari folder maupun dari
-  dalam CBZ, decode ter-sample mendekati lebar layar (~1080px) di
-  background thread supaya gambar besar tidak membuat aplikasi kehabisan
-  memori, lengkap dengan indikator memuat dan pesan error per halaman.
+- Tambah folder atau file CBZ/ZIP lewat pemilih file Android (SAF) dengan
+  izin persisten; bisa banyak CBZ sekaligus. Tanpa izin penyimpanan luas.
+- Konvensi folder: subfolder langsung = judul; di dalam judul, subfolder =
+  chapter, file `.cbz`/`.zip` = chapter, gambar langsung digabung jadi
+  satu chapter. Folder tanpa subfolder diperlakukan sebagai satu judul.
+  Urutan chapter/halaman natural (2 sebelum 10); file tersembunyi,
+  `__MACOSX`, dan non-gambar diabaikan.
+- Sampul dari halaman pertama; kelola sumber (pindai ulang/hapus) tanpa
+  menyentuh file asli.
 
-### Konvensi struktur folder
+## Fitur v0.1.0 — fondasi
 
-Folder yang dipilih adalah sumber perpustakaan. Setiap subfolder langsung
-di dalamnya adalah satu judul komik. Di dalam folder judul:
+- Perpustakaan/Jelajah/Riwayat/Lainnya, pencarian, favorit, detail +
+  daftar chapter, reader vertikal, 8 komik contoh fiktif berlabel
+  "Contoh" dengan sampul yang digambar Compose.
 
-- subfolder = satu chapter (gambar di dalamnya, termasuk subfolder lagi,
-  menjadi halaman),
-- file `.cbz`/`.zip` = satu chapter,
-- gambar langsung (`.jpg .jpeg .png .webp .gif`) digabung menjadi satu
-  chapter "Gambar".
+## Build
 
-File CBZ tunggal yang ditambah langsung menjadi satu judul dengan satu
-chapter. Urutan chapter dan halaman memakai natural sort (Chapter 2
-sebelum Chapter 10; halaman 2 sebelum 10). File non-gambar, file
-tersembunyi, dan folder `__MACOSX` diabaikan. Bila folder yang dipilih
-tidak punya subfolder, folder itu sendiri diperlakukan sebagai satu judul.
+Butuh JDK 17 dan Android SDK (platform 35, build-tools 35.0.0):
 
-Contoh:
-
-```
-Komik/
-  Pedang Fajar/
-    Chapter 1/  001.jpg, 002.jpg, ...
-    Chapter 2.cbz
-    Chapter 10/ 001.jpg, ...
-  Kota Awan/
-    001.jpg, 002.jpg, ...
-```
-
-## Fitur v0.1.0 (fondasi)
-
-- **Perpustakaan**: grid sampul, chip kategori, pencarian, favorit.
-- **Jelajah**: sumber dan katalog yang bisa dicari.
-- **Detail**: sampul, sinopsis, tombol favorit, tombol mulai/lanjut baca,
-  daftar chapter dengan status sudah dibaca.
-- **Reader**: mode vertikal scroll, ketuk halaman untuk tampil/sembunyi UI,
-  indikator progres halaman, tombol chapter sebelum/sesudah.
-- **Riwayat** dan **Lainnya** (info aplikasi + statistik).
-
-Judul contoh bawaan adalah fiktif orisinal yang digambar dengan Compose —
-tidak ada gambar atau konten berhak cipta di dalam aplikasi ini. Konten
-asli berasal dari file lokal pilihan pengguna sendiri.
-
-## Cara build
-
-Butuh JDK 17 dan Android SDK (platform 35, build-tools 35.0.0).
-
-```bash
-export JAVA_HOME=/path/ke/jdk17
-export ANDROID_HOME=/path/ke/android-sdk
-echo "sdk.dir=$ANDROID_HOME" > local.properties
+```sh
 gradle :app:assembleDebug
-gradle :app:testDebugUnitTest   # unit test logika pindai + reader
+gradle :app:testDebugUnitTest
 ```
 
-APK debug hasil build ada di `app/build/outputs/apk/debug/app-debug.apk`.
+CI GitHub Actions (`.github/workflows/build.yml`) menjalankan unit test +
+build APK debug di setiap push ke `main` dan mengunggah artifact
+`zenread-native-debug-apk`.
 
-Versi toolchain: Gradle 8.9, Android Gradle Plugin 8.7.3, Kotlin 2.0.21,
-Compose BOM 2024.12.01, JDK 17 (Temurin).
+### Signing rilis
 
-## Roadmap (rencana, belum tersedia)
+Build release ditandatangani bila ada `keystore.properties` di root proyek
+(file lokal pemilik, **tidak masuk repo** — sudah di-`.gitignore` bersama
+`*.keystore`/`*.jks`):
 
-- Sistem sumber/ekstensi online supaya katalog bisa diisi dari sumber
-  pilihan pengguna
-- Unduh chapter untuk dibaca offline
-- Backup & restore perpustakaan
-- Kategori kustom dan penyaringan perpustakaan yang lebih lengkap
+```properties
+storeFile=zenread-release.keystore
+storePassword=...
+keyAlias=zenread
+keyPassword=...
+```
+
+Tanpa file itu, build debug dan CI tetap berjalan seperti biasa.
+
+## Batasan & roadmap tersisa
+
+- Sumber online baru harus ditambah di kode; belum ada sistem ekstensi
+  pihak ketiga.
+- Judul impor Mihon belum terhubung otomatis ke sumber bacaan.
+- Notifikasi chapter baru bukan pemantauan latar.
+- Belum ada: pelacakan selain AniList, unduhan latar terjadwal, sinkron
+  antarperangkat, dan rilis Play Store.

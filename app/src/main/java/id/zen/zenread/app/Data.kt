@@ -14,7 +14,14 @@ sealed interface PageRef {
     data object Sample : PageRef
     data class ImageFile(val uri: String) : PageRef
     data class ZipEntry(val archiveUri: String, val entryName: String) : PageRef
+    /** Halaman gambar dari jaringan (sumber online). */
+    data class Remote(val url: String) : PageRef
+    /** Halaman hasil unduhan di penyimpanan internal aplikasi. */
+    data class DownloadedFile(val path: String) : PageRef
 }
+
+/** Asal satu judul di perpustakaan. */
+enum class ComicKind { SAMPLE, LOCAL, ONLINE, IMPORTED }
 
 data class Comic(
     val id: String,
@@ -33,6 +40,18 @@ data class Comic(
     val coverPage: PageRef? = null,
     /** Chapter asli hasil pindai (komik lokal); kosong untuk komik contoh. */
     val localChapters: List<Chapter> = emptyList(),
+    /** Asal judul: contoh, lokal, online, atau impor Mihon (v1.0). */
+    val kind: ComicKind = if (isSample) ComicKind.SAMPLE else ComicKind.LOCAL,
+    /** Id sumber online (mis. "mangadex"); null untuk non-online. */
+    val sourceId: String? = null,
+    /** Id judul di sumber online. */
+    val remoteId: String? = null,
+    /** URL sampul jaringan (judul online). */
+    val coverUrl: String? = null,
+    /** Status terbit (judul online/impor), mis. "ongoing". */
+    val status: String? = null,
+    /** Jumlah chapter terbaca menurut backup Mihon (judul impor). */
+    val importedReadCount: Int = 0,
 ) {
     val initials: String
         get() = title.split(" ")
@@ -50,6 +69,12 @@ data class Chapter(
     val pageRefs: List<PageRef> = emptyList(),
     /** Kunci stabil berbasis URI (komik lokal); null = kunci contoh lama. */
     val stableKey: String? = null,
+    /** Id chapter di sumber online (halaman diambil saat dibuka). */
+    val remoteId: String? = null,
+    /** Bahasa chapter online: "id", "en", dst. */
+    val language: String? = null,
+    /** Label nomor chapter asli dari sumber, mis. "10.5". */
+    val numberLabel: String? = null,
 ) {
     val key: String get() = stableKey ?: "$comicId:$number"
     val pageCount: Int get() = if (pageRefs.isNotEmpty()) pageRefs.size else pages
@@ -194,5 +219,5 @@ val sampleComics: List<Comic> = listOf(
     ),
 )
 
-val genres: List<String> = listOf("Semua", "Favorit", "Lokal", "Contoh") +
+val genres: List<String> = listOf("Semua", "Favorit", "Lokal", "Online", "Impor Mihon", "Contoh") +
     sampleComics.map { it.genre }.distinct()

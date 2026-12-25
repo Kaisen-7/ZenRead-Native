@@ -269,6 +269,10 @@ fun listArchiveImages(context: Context, uri: Uri): List<String> {
 private fun openPageStream(context: Context, page: PageRef): InputStream? =
     when (page) {
         is PageRef.Sample -> null
+        is PageRef.Remote ->
+            runCatching { fetchRemoteImageFile(context, page.url).inputStream() }.getOrNull()
+        is PageRef.DownloadedFile ->
+            runCatching { java.io.File(page.path).inputStream() }.getOrNull()
         is PageRef.ImageFile ->
             context.contentResolver.openInputStream(Uri.parse(page.uri))
         is PageRef.ZipEntry -> {
@@ -296,6 +300,8 @@ private fun cacheKey(page: PageRef, targetWidth: Int): String = when (page) {
     is PageRef.Sample -> "sample"
     is PageRef.ImageFile -> "img:${page.uri}@$targetWidth"
     is PageRef.ZipEntry -> "zip:${page.archiveUri}#${page.entryName}@$targetWidth"
+    is PageRef.Remote -> "remote:${page.url}@$targetWidth"
+    is PageRef.DownloadedFile -> "dl:${page.path}@$targetWidth"
 }
 
 /**
